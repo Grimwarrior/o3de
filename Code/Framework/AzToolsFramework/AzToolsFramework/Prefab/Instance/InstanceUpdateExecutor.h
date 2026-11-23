@@ -52,6 +52,8 @@ namespace AzToolsFramework
             void QueueRootPrefabLoadedNotificationForNextPropagation() override;
 
             void SetShouldPauseInstancePropagation(bool shouldPausePropagation) override;
+            //! True while instance propagation is paused (game mode, or a tool making a long series of edits).
+            bool IsInstancePropagationPaused() const { return m_shouldPausePropagation; }
 
             void RegisterInstanceUpdateExecutorInterface();
             void UnregisterInstanceUpdateExecutorInterface();

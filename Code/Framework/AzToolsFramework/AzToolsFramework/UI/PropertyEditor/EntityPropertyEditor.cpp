@@ -121,6 +121,14 @@ void initEntityPropertyEditorResources()
 
 namespace AzToolsFramework
 {
+    namespace
+    {
+        //! Whether an Entity Inspector paused prefab instance propagation for a property edit. Inspectors
+        //! resume only a pause they made: tools pause propagation over long series of edits too, and an
+        //! inspector refreshing in the middle of one must not switch propagation back on.
+        bool s_inspectorPausedInstancePropagation = false;
+    }
+
     constexpr const char*  kComponentEditorIndexMimeType = "editor/componentEditorIndices";
     constexpr const char*  kComponentEditorRowWidgetType = "editor/componentEditorRowWidget";
 
@@ -1516,8 +1524,13 @@ namespace AzToolsFramework
 
         // Make sure that prefab instance propagation is resumed after a property tree refresh.
         // Note: this is a sanity check in case IPropertyEditorNotify::BeforePropertyModified
-        // is called, but a IPropertyEditorNotify::SetPropertyEditingComplete isn't called
-        m_instanceUpdateExecutorInterface->SetShouldPauseInstancePropagation(false);
+        // is called, but a IPropertyEditorNotify::SetPropertyEditingComplete isn't called.
+        // Only a pause the inspector made itself is resumed.
+        if (s_inspectorPausedInstancePropagation)
+        {
+            m_instanceUpdateExecutorInterface->SetShouldPauseInstancePropagation(false);
+            s_inspectorPausedInstancePropagation = false;
+        }
     }
 
     void EntityPropertyEditor::GetAllComponentsForEntityInOrder(
@@ -2361,6 +2374,7 @@ namespace AzToolsFramework
         // modified (ex. while moving a slider handle), and SetPropertyEditingComplete is called once when
         // editing is complete (ex. doing a mouse up on the slider handle)
         m_instanceUpdateExecutorInterface->SetShouldPauseInstancePropagation(true);
+        s_inspectorPausedInstancePropagation = true;
     }
 
     void EntityPropertyEditor::AfterPropertyModified(InstanceDataNode* pNode)
@@ -2428,8 +2442,13 @@ namespace AzToolsFramework
     {
         MarkPropertyEditorBusyEnd();
 
-        // Notify prefab system to resume instance propagation now that editing is complete
-        m_instanceUpdateExecutorInterface->SetShouldPauseInstancePropagation(false);
+        // Notify prefab system to resume instance propagation now that editing is complete (only a pause
+        // the inspector made itself; see s_inspectorPausedInstancePropagation)
+        if (s_inspectorPausedInstancePropagation)
+        {
+            m_instanceUpdateExecutorInterface->SetShouldPauseInstancePropagation(false);
+            s_inspectorPausedInstancePropagation = false;
+        }
     }
 
     void EntityPropertyEditor::OnPropertyRefreshRequired()

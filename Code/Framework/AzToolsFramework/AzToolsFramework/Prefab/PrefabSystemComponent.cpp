@@ -136,7 +136,14 @@ namespace AzToolsFramework
         void PrefabSystemComponent::OnSystemTick()
         {
             m_instanceUpdateExecutor.UpdateTemplateInstancesInQueue(/*flush=*/false);
-            GarbageCollectTemplates(false);
+            // Garbage collecting a template copies its whole DOM. While propagation is paused for a long series
+            // of edits (a tool building a level over many frames), the same template changes every frame and
+            // would be copied every frame, at a cost growing with the level; it is collected once propagation
+            // resumes instead (the template stays in the set).
+            if (!m_instanceUpdateExecutor.IsInstancePropagationPaused())
+            {
+                GarbageCollectTemplates(false);
+            }
         }
 
         void PrefabSystemComponent::OnSourceFilePathNameChanged(const AZStd::string_view fromPathName, const AZStd::string_view toPathName)
