@@ -105,6 +105,14 @@ namespace AzToolsFramework
             virtual PrefabEntityResult CreateEntity(AZ::EntityId parentId, const AZ::Vector3& position) = 0;
 
             /**
+             * Whether CreateEntity and InstantiatePrefab select what they create (the default). Tools that
+             * create many entities in a row turn it off while they work: every selection change refreshes
+             * the Entity Inspector and the selected entity's editor visuals.
+             */
+            virtual void SetSelectCreatedEntities([[maybe_unused]] bool select) {}
+            virtual bool GetSelectCreatedEntities() const { return true; }
+
+            /**
              * Store the changes between the current entity state and its last cached state into undo/redo commands.
              * These changes are stored as patches to the owning prefab instance template, as appropriate.
              * The function also triggers the redo() of the nodes it creates, triggering propagation on the next tick.

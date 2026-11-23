@@ -57,6 +57,8 @@ namespace AzToolsFramework
 
             PrefabOperationResult SavePrefab(AZ::IO::Path filePath) override;
             PrefabEntityResult CreateEntity(AZ::EntityId parentId, const AZ::Vector3& position) override;
+            void SetSelectCreatedEntities(bool select) override { m_selectCreatedEntities = select; }
+            bool GetSelectCreatedEntities() const override { return m_selectCreatedEntities; }
             
             PrefabOperationResult GenerateUndoNodesForEntityChangeAndUpdateCache(AZ::EntityId entityId, UndoSystem::URSequencePoint* parentUndoBatch) override;
 
@@ -227,6 +229,7 @@ namespace AzToolsFramework
             PrefabFocusHandler m_prefabFocusHandler;
 
             uint64_t m_newEntityCounter = 1;
+            bool m_selectCreatedEntities = true;
 
             bool m_isRunningInEditor = true;
         };

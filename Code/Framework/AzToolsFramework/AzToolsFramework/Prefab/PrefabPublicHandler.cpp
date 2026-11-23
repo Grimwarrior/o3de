@@ -609,12 +609,15 @@ namespace AzToolsFramework
                 m_prefabUndoCache.UpdateCache(parentId);
 
                 // Select newly instantiated prefab.
-                AzToolsFramework::EntityIdList selection = { containerEntityId };
+                if (m_selectCreatedEntities)
+                {
+                    AzToolsFramework::EntityIdList selection = { containerEntityId };
 
-                SelectionCommand* selectionCommand = aznew SelectionCommand(selection, "");
-                selectionCommand->SetParent(undoBatch.GetUndoBatch());
+                    SelectionCommand* selectionCommand = aznew SelectionCommand(selection, "");
+                    selectionCommand->SetParent(undoBatch.GetUndoBatch());
 
-                ToolsApplicationRequests::Bus::Broadcast(&ToolsApplicationRequests::SetSelectedEntities, selection);
+                    ToolsApplicationRequests::Bus::Broadcast(&ToolsApplicationRequests::SetSelectedEntities, selection);
+                }
 
                 AzToolsFramework::ToolsApplicationRequestBus::Broadcast(
                     &AzToolsFramework::ToolsApplicationRequestBus::Events::ClearDirtyEntities);
@@ -858,12 +861,15 @@ namespace AzToolsFramework
                 entityOwningInstance, focusedInstance->get(), undoBatch.GetUndoBatch());
 
             // Select the new entity (and deselect others).
-            AzToolsFramework::EntityIdList selection = { entityId };
+            if (m_selectCreatedEntities)
+            {
+                AzToolsFramework::EntityIdList selection = { entityId };
 
-            SelectionCommand* selectionCommand = aznew SelectionCommand(selection, "");
-            selectionCommand->SetParent(undoBatch.GetUndoBatch());
+                SelectionCommand* selectionCommand = aznew SelectionCommand(selection, "");
+                selectionCommand->SetParent(undoBatch.GetUndoBatch());
 
-            ToolsApplicationRequests::Bus::Broadcast(&ToolsApplicationRequests::SetSelectedEntities, selection);
+                ToolsApplicationRequests::Bus::Broadcast(&ToolsApplicationRequests::SetSelectedEntities, selection);
+            }
 
             AzToolsFramework::ToolsApplicationRequestBus::Broadcast(
                 &AzToolsFramework::ToolsApplicationRequestBus::Events::ClearDirtyEntities);
