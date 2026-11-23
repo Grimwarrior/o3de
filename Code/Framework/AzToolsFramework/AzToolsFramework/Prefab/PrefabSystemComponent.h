@@ -82,6 +82,11 @@ namespace AzToolsFramework
             // SystemTickBus...
             void OnSystemTick() override;
 
+            //! Logs the RapidJSON memory held by template DOMs, link patches and cached instance DOMs
+            //! (console command ed_prefabDumpMemory). flushUndo clears the undo stack first and garbageCollect
+            //! collects every template first, so the drop each one causes shows up in the RapidJSON total.
+            void DumpDomMemoryUsage(bool flushUndo, bool garbageCollect);
+
             // AssetBrowserSourceActionNotificationBus...
             void OnSourceFilePathNameChanged(const AZStd::string_view fromPathName, const AZStd::string_view toPathName) override;
             void OnSourceFolderPathNameChanged(const AZStd::string_view fromPathName, const AZStd::string_view toPathName) override;

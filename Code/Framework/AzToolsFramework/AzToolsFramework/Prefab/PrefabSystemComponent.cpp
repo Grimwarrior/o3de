@@ -9,11 +9,15 @@
 #include <AzToolsFramework/Prefab/PrefabSystemComponent.h>
 
 #include <AzCore/Component/Entity.h>
+#include <AzCore/Console/IConsole.h>
 #include <AzCore/IO/Path/Path.h>
+#include <AzCore/JSON/RapidJsonAllocator.h>
+#include <AzCore/std/sort.h>
 #include <AzCore/RTTI/BehaviorContext.h>
 #include <AzCore/Serialization/Json/JsonSerialization.h>
 #include <AzCore/Serialization/Json/RegistrationContext.h>
 #include <AzToolsFramework/API/EditorAssetSystemAPI.h>
+#include <AzToolsFramework/API/ToolsApplicationAPI.h>
 #include <AzToolsFramework/Entity/EditorEntityContextBus.h>
 #include <AzToolsFramework/Prefab/Instance/InstanceEntityIdMapper.h>
 #include <AzToolsFramework/Prefab/Instance/InstanceSerializer.h>
@@ -30,6 +34,174 @@ namespace AzToolsFramework
 {
     namespace Prefab
     {
+        namespace
+        {
+            PrefabSystemComponent* s_prefabSystemForMemoryDump = nullptr;
+
+            // Bytes the values reachable from 'value' take in their document's pool: member and element
+            // buffers plus copied strings. Whatever else the pool holds is garbage left by earlier edits.
+            size_t PrefabDomLiveBytes(const PrefabDomValue& value)
+            {
+                // Strings up to this length are stored inside the value itself.
+                constexpr size_t InlineStringMax = sizeof(PrefabDomValue) == 16 ? 13 : 21;
+                switch (value.GetType())
+                {
+                case rapidjson::kObjectType:
+                {
+                    size_t bytes = value.MemberCapacity() * sizeof(PrefabDomValue::Member);
+                    for (auto member = value.MemberBegin(); member != value.MemberEnd(); ++member)
+                    {
+                        bytes += PrefabDomLiveBytes(member->name) + PrefabDomLiveBytes(member->value);
+                    }
+                    return bytes;
+                }
+                case rapidjson::kArrayType:
+                {
+                    size_t bytes = value.Capacity() * sizeof(PrefabDomValue);
+                    for (const PrefabDomValue& element : value.GetArray())
+                    {
+                        bytes += PrefabDomLiveBytes(element);
+                    }
+                    return bytes;
+                }
+                case rapidjson::kStringType:
+                    return value.GetStringLength() > InlineStringMax ? value.GetStringLength() + 1 : 0;
+                default:
+                    return 0;
+                }
+            }
+
+            void ed_prefabDumpMemory(const AZ::ConsoleCommandContainer& arguments)
+            {
+                if (!s_prefabSystemForMemoryDump)
+                {
+                    AZ_Warning("PrefabMemory", false, "ed_prefabDumpMemory: the prefab system is not active.");
+                    return;
+                }
+                bool flushUndo = false;
+                bool garbageCollect = false;
+                for (const AZStd::string_view argument : arguments)
+                {
+                    flushUndo = flushUndo || argument == "flushundo";
+                    garbageCollect = garbageCollect || argument == "gc";
+                }
+                s_prefabSystemForMemoryDump->DumpDomMemoryUsage(flushUndo, garbageCollect);
+            }
+            AZ_CONSOLEFREEFUNC(ed_prefabDumpMemory, AZ::ConsoleFunctorFlags::Null,
+                "Log the RapidJSON memory held by prefab templates, link patches and cached instance DOMs.\n"
+                "usage: ed_prefabDumpMemory [flushundo] [gc]\n"
+                "  flushundo: clear the undo stack first (cannot be undone); the RapidJSON drop is what undo held.\n"
+                "  gc: garbage collect every template first; the drop is what template pools held as garbage.");
+        } // namespace
+
+        void PrefabSystemComponent::DumpDomMemoryUsage(bool flushUndo, bool garbageCollect)
+        {
+            constexpr double MiB = 1024.0 * 1024.0;
+            auto rapidJsonBytes = []()
+            {
+                return AZ::AllocatorInstance<AZ::JSON::RapidJSONAllocator>::Get().NumAllocatedBytes();
+            };
+
+            const size_t atStart = rapidJsonBytes();
+            AZ_Printf("PrefabMemory", "RapidJSONAllocator: %.1f MiB. Propagation paused: %s, templates waiting for garbage collection: %zu.\n",
+                atStart / MiB, m_instanceUpdateExecutor.IsInstancePropagationPaused() ? "yes" : "no",
+                m_templatesWhichNeedGarbageCollection.size());
+            if (flushUndo)
+            {
+                ToolsApplicationRequestBus::Broadcast(&ToolsApplicationRequests::FlushUndo);
+                AZ_Printf("PrefabMemory", "Flushed the undo stack: RapidJSONAllocator %.1f -> %.1f MiB.\n", atStart / MiB, rapidJsonBytes() / MiB);
+            }
+            if (garbageCollect)
+            {
+                const size_t before = rapidJsonBytes();
+                for (auto& [templateId, prefabTemplate] : m_templateIdMap)
+                {
+                    prefabTemplate.GarbageCollect();
+                }
+                m_templatesWhichNeedGarbageCollection.clear();
+                AZ_Printf("PrefabMemory", "Garbage collected all templates: RapidJSONAllocator %.1f -> %.1f MiB.\n", before / MiB, rapidJsonBytes() / MiB);
+            }
+
+            struct TemplateRow
+            {
+                const Template* m_template = nullptr;
+                size_t m_poolCapacity = 0;
+                size_t m_poolUsed = 0;
+                size_t m_live = 0;
+                size_t m_instances = 0;
+                size_t m_cachedInstanceDoms = 0;
+                size_t m_cachedInstancePools = 0;
+            };
+            AZStd::vector<TemplateRow> rows;
+            rows.reserve(m_templateIdMap.size());
+            TemplateRow totals;
+            for (auto& [templateId, prefabTemplate] : m_templateIdMap)
+            {
+                PrefabDom& dom = prefabTemplate.GetPrefabDom();
+                TemplateRow row;
+                row.m_template = &prefabTemplate;
+                row.m_poolCapacity = dom.GetAllocator().Capacity();
+                row.m_poolUsed = dom.GetAllocator().Size();
+                row.m_live = PrefabDomLiveBytes(dom);
+                if (InstanceSetConstReference instances = m_templateInstanceMapper.FindInstancesOwnedByTemplate(templateId))
+                {
+                    row.m_instances = instances->get().size();
+                    for (Instance* instance : instances->get())
+                    {
+                        if (PrefabDomReference cached = instance->GetCachedInstanceDom(); cached.has_value() && !cached->get().IsNull())
+                        {
+                            ++row.m_cachedInstanceDoms;
+                            row.m_cachedInstancePools += cached->get().GetAllocator().Capacity();
+                        }
+                    }
+                }
+                totals.m_poolCapacity += row.m_poolCapacity;
+                totals.m_poolUsed += row.m_poolUsed;
+                totals.m_live += row.m_live;
+                totals.m_instances += row.m_instances;
+                totals.m_cachedInstanceDoms += row.m_cachedInstanceDoms;
+                totals.m_cachedInstancePools += row.m_cachedInstancePools;
+                rows.push_back(row);
+            }
+            AZStd::sort(rows.begin(), rows.end(),
+                [](const TemplateRow& a, const TemplateRow& b) { return a.m_poolCapacity > b.m_poolCapacity; });
+
+            AZ_Printf("PrefabMemory", "Templates: %zu, pools %.1f MiB (used %.1f, live data %.1f, garbage %.1f), instances %zu, "
+                "cached instance DOMs %zu (%.1f MiB).\n",
+                rows.size(), totals.m_poolCapacity / MiB, totals.m_poolUsed / MiB, totals.m_live / MiB,
+                (totals.m_poolUsed - AZStd::min(totals.m_live, totals.m_poolUsed)) / MiB, totals.m_instances,
+                totals.m_cachedInstanceDoms, totals.m_cachedInstancePools / MiB);
+            constexpr size_t MaxRows = 8;
+            for (size_t i = 0; i < AZStd::min(rows.size(), MaxRows); ++i)
+            {
+                const TemplateRow& row = rows[i];
+                AZ_Printf("PrefabMemory", "  pool %8.1f MiB, used %8.1f, live %8.1f, instances %5zu, cached %5zu (%.1f MiB)  %s\n",
+                    row.m_poolCapacity / MiB, row.m_poolUsed / MiB, row.m_live / MiB, row.m_instances,
+                    row.m_cachedInstanceDoms, row.m_cachedInstancePools / MiB, row.m_template->GetFilePath().c_str());
+            }
+
+            // Every override in a link is its own document with its own pool (at least one chunk once it holds anything).
+            size_t linkPatches = 0;
+            size_t linkLive = 0;
+            for (const auto& [linkId, link] : m_linkIdMap)
+            {
+                PrefabDom patches(rapidjson::kArrayType);
+                link.GetLinkPatches(patches, patches.GetAllocator());
+                linkPatches += patches.IsArray() ? patches.Size() : 0;
+                linkLive += PrefabDomLiveBytes(patches);
+            }
+            AZ_Printf("PrefabMemory", "Links: %zu with %zu override documents, live data %.1f MiB (pools at least %.1f MiB at %u KiB per document).\n",
+                m_linkIdMap.size(), linkPatches, linkLive / MiB,
+                linkPatches * static_cast<double>(RAPIDJSON_ALLOCATOR_DEFAULT_CHUNK_CAPACITY) / MiB,
+                static_cast<unsigned>(RAPIDJSON_ALLOCATOR_DEFAULT_CHUNK_CAPACITY / 1024));
+
+            const size_t accounted = totals.m_poolCapacity + totals.m_cachedInstancePools;
+            const size_t atEnd = rapidJsonBytes();
+            AZ_Printf("PrefabMemory", "RapidJSONAllocator now %.1f MiB: templates + cached instance DOMs %.1f MiB, the other %.1f MiB "
+                "is link overrides, undo, and transient documents.\n",
+                atEnd / MiB, accounted / MiB, (atEnd - AZStd::min(accounted, atEnd)) / MiB);
+        }
+
         void PrefabSystemComponent::Init()
         {
         }
@@ -37,6 +209,7 @@ namespace AzToolsFramework
         void PrefabSystemComponent::Activate()
         {
             AZ::Interface<PrefabSystemComponentInterface>::Register(this);
+            s_prefabSystemForMemoryDump = this;
 
             m_prefabLoader.RegisterPrefabLoaderInterface();
             m_instanceToTemplatePropagator.RegisterInstanceToTemplateInterface();
@@ -61,6 +234,10 @@ namespace AzToolsFramework
             m_instanceToTemplatePropagator.UnregisterInstanceToTemplateInterface();
             m_prefabLoader.UnregisterPrefabLoaderInterface();
 
+            if (s_prefabSystemForMemoryDump == this)
+            {
+                s_prefabSystemForMemoryDump = nullptr;
+            }
             AZ::Interface<PrefabSystemComponentInterface>::Unregister(this);
         }
 
@@ -648,6 +825,8 @@ namespace AzToolsFramework
             //Remove all Links owned by the Template from TemplateToLinkIdsMap.
             Template& templateToDelete = findTemplateResult->get();
             const Template::Links& linkIdsToDelete = templateToDelete.GetLinks();
+            // Links on either side of this template are dead once it is gone; collected to be destroyed at the end.
+            AZStd::vector<LinkId> deadLinkIds(linkIdsToDelete.begin(), linkIdsToDelete.end());
             [[maybe_unused]] bool result;
             for (auto linkId : linkIdsToDelete)
             {
@@ -671,10 +850,18 @@ namespace AzToolsFramework
                         "Prefab - PrefabSystemComponent::RemoveTemplate - "
                         "Failed to remove Link with Id '%llu' that depend on the source Template with Id '%llu' on file path '%s'.",
                         linkId, templateId, templateToDelete.GetFilePath().c_str());
+                    deadLinkIds.push_back(linkId);
                 }
 
                 // erase with a valid iterator always succeeds
                 m_templateToLinkIdsMap.erase(templateToLinkIterator);
+            }
+
+            // The Links themselves (and every override document they hold) were left in m_linkIdMap, so closing a level
+            // kept all of its nested-instance links until the Editor exited.
+            for (const LinkId linkId : deadLinkIds)
+            {
+                m_linkIdMap.erase(linkId);
             }
 
             //Remove this Template from the rest of the maps.

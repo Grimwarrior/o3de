@@ -59,6 +59,58 @@ namespace UnitTest
         PrefabTestDataUtils::CheckIfTemplatesConnected(sourceTemplateData, targetTemplateData, linkData);
     }
 
+    // Loads a target template holding one instance of a source template; returns the link between them.
+    static LinkId LoadTemplatesWithOneLink(
+        PrefabLoaderInterface* prefabLoader, PrefabSystemComponent* prefabSystem, TemplateId& sourceId, TemplateId& targetId)
+    {
+        const AZ::IO::Path sourcePath = "path/to/link/removal/source";
+        const AZ::IO::Path targetPath = "path/to/link/removal/target";
+        InstanceData instanceData = PrefabTestDataUtils::CreateInstanceDataWithNoPatches("sourceInstance", sourcePath);
+
+        MockPrefabFileIOActionValidator mockIOActionValidator;
+        mockIOActionValidator.ReadPrefabDom(sourcePath, PrefabTestDomUtils::CreatePrefabDom());
+        mockIOActionValidator.ReadPrefabDom(targetPath, PrefabTestDomUtils::CreatePrefabDom({ instanceData }));
+
+        targetId = prefabLoader->LoadTemplateFromFile(targetPath);
+        sourceId = prefabSystem->GetTemplateIdFromFilePath(sourcePath);
+        auto targetTemplate = prefabSystem->FindTemplate(targetId);
+        if (!targetTemplate.has_value() || targetTemplate->get().GetLinks().size() != 1)
+        {
+            return InvalidLinkId;
+        }
+        return *targetTemplate->get().GetLinks().begin();
+    }
+
+    TEST_F(PrefabLoadTemplateTest, RemoveTemplate_TargetTemplateRemoved_LinkDestroyed)
+    {
+        TemplateId sourceId = InvalidTemplateId;
+        TemplateId targetId = InvalidTemplateId;
+        const LinkId linkId = LoadTemplatesWithOneLink(m_prefabLoaderInterface, m_prefabSystemComponent, sourceId, targetId);
+        ASSERT_NE(linkId, InvalidLinkId);
+        ASSERT_TRUE(m_prefabSystemComponent->FindLink(linkId).has_value());
+
+        // Closing a level removes the template that holds the instances; their links must go with it.
+        m_prefabSystemComponent->RemoveTemplate(targetId);
+
+        EXPECT_FALSE(m_prefabSystemComponent->FindLink(linkId).has_value());
+        EXPECT_TRUE(m_prefabSystemComponent->FindTemplate(sourceId).has_value());
+    }
+
+    TEST_F(PrefabLoadTemplateTest, RemoveTemplate_SourceTemplateRemoved_LinkDestroyed)
+    {
+        TemplateId sourceId = InvalidTemplateId;
+        TemplateId targetId = InvalidTemplateId;
+        const LinkId linkId = LoadTemplatesWithOneLink(m_prefabLoaderInterface, m_prefabSystemComponent, sourceId, targetId);
+        ASSERT_NE(linkId, InvalidLinkId);
+
+        m_prefabSystemComponent->RemoveTemplate(sourceId);
+
+        EXPECT_FALSE(m_prefabSystemComponent->FindLink(linkId).has_value());
+        auto targetTemplate = m_prefabSystemComponent->FindTemplate(targetId);
+        ASSERT_TRUE(targetTemplate.has_value());
+        EXPECT_TRUE(targetTemplate->get().GetLinks().empty());
+    }
+
     TEST_F(PrefabLoadTemplateTest, LoadTemplate_TemplateDependingOnItself_TemplateLoadedWithErrorsAdded)
     {
         TemplateData templateData;
