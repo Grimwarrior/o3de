@@ -12,6 +12,15 @@
 #include <AzToolsFramework/Entity/EditorEntityHelpers.h>
 #include <AzToolsFramework/Viewport/ViewportMessages.h>
 #include <AzToolsFramework/Entity/EditorEntityInfoBus.h>
+#include <AzCore/Console/IConsole.h>
+#include <AzCore/std/containers/queue.h>
+#include <AzCore/std/limits.h>
+
+AZ_CVAR(uint32_t, ed_selectionOutlineMaxEntities, 128, nullptr, AZ::ConsoleFunctorFlags::Null,
+    "Most entities the selection outline draws. When the selected entities and all their descendants are more than "
+    "this, only the selected entities themselves are outlined: selecting the root of a large hierarchy (a generated "
+    "city of thousands of meshes) would otherwise draw every mesh again into the outline mask each frame. "
+    "0 means no limit.");
 
 namespace AZ::Render
 {
@@ -62,30 +71,47 @@ namespace AZ::Render
         AzToolsFramework::ToolsApplicationRequestBus::BroadcastResult(
             initialSelectedEntityList, &AzToolsFramework::ToolsApplicationRequests::GetSelectedEntities);
 
-        // Drill down any entity hierarchies to select all children of the currently selected entities 
+        // The selected entities themselves are always outlined.
         for (const auto& selectedEntityId : initialSelectedEntityList)
         {
-            AZStd::queue<AZ::EntityId> entityIdQueue;
-            entityIdQueue.push(selectedEntityId);
-
-            while (!entityIdQueue.empty())
+            if (selectedEntityId.IsValid())
             {
-                AZ::EntityId entityId = entityIdQueue.front();
-                entityIdQueue.pop();
+                selectedEntityList.push_back(selectedEntityId);
+            }
+        }
 
-                if (entityId.IsValid())
+        // Drill down any entity hierarchies to outline the children of the currently selected entities,
+        // unless that comes to more than ed_selectionOutlineMaxEntities: then only the selection itself.
+        const size_t limit = static_cast<uint32_t>(ed_selectionOutlineMaxEntities) == 0
+            ? AZStd::numeric_limits<size_t>::max()
+            : static_cast<size_t>(static_cast<uint32_t>(ed_selectionOutlineMaxEntities));
+        const size_t selectedCount = selectedEntityList.size();
+        AZStd::queue<AZ::EntityId> entityIdQueue;
+        for (const auto& selectedEntityId : initialSelectedEntityList)
+        {
+            entityIdQueue.push(selectedEntityId);
+        }
+        while (!entityIdQueue.empty())
+        {
+            const AZ::EntityId entityId = entityIdQueue.front();
+            entityIdQueue.pop();
+
+            AzToolsFramework::EntityIdList children;
+            AzToolsFramework::EditorEntityInfoRequestBus::EventResult(
+                children, entityId, &AzToolsFramework::EditorEntityInfoRequestBus::Events::GetChildren);
+
+            for (AZ::EntityId childEntityId : children)
+            {
+                if (childEntityId.IsValid())
                 {
-                    selectedEntityList.push_back(entityId);
-                }
-
-                AzToolsFramework::EntityIdList children;
-                AzToolsFramework::EditorEntityInfoRequestBus::EventResult(
-                    children, entityId, &AzToolsFramework::EditorEntityInfoRequestBus::Events::GetChildren);
-
-                for (AZ::EntityId childEntityId : children)
-                {
+                    selectedEntityList.push_back(childEntityId);
                     entityIdQueue.push(childEntityId);
                 }
+            }
+            if (selectedEntityList.size() > limit)
+            {
+                selectedEntityList.resize(selectedCount);
+                break;
             }
         }
 
