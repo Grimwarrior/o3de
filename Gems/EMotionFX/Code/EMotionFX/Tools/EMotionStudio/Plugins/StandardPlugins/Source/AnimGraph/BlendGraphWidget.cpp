@@ -1063,6 +1063,17 @@ namespace EMStudio
                 startOffset.y(),
                 endOffset.x(),
                 endOffset.y());
+
+            // A wire branched off a waypoint keeps the bend points it was drawn through.
+            const AZStd::vector<AZ::Vector2>& waypoints = m_activeGraph->GetCreateConnectionWaypoints();
+            if (!waypoints.empty() && !sourceIsInputPort)
+            {
+                const AZ::Outcome<AZStd::string> serializedWaypoints = MCore::ReflectionSerializer::Serialize(&waypoints);
+                if (serializedWaypoints.IsSuccess())
+                {
+                    command += AZStd::string::format(" -waypoints {%s}", serializedWaypoints.GetValue().c_str());
+                }
+            }
         }
         else
         {

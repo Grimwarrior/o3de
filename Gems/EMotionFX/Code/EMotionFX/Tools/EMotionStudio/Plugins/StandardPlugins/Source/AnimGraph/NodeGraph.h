@@ -100,6 +100,9 @@ namespace EMStudio
         AZ::u16 GetCreateConnectionPortNr() const              { return m_conPortNr; }
         bool GetCreateConnectionIsInputPort() const            { return m_conIsInputPort; }
         const QPoint& GetCreateConnectionStartOffset() const   { return m_conStartOffset; }
+        // The bend points the connection being created starts with: set when it branches off a waypoint of another wire.
+        const AZStd::vector<AZ::Vector2>& GetCreateConnectionWaypoints() const { return m_conWaypoints; }
+        void SetCreateConnectionWaypoints(const AZStd::vector<AZ::Vector2>& waypoints) { m_conWaypoints = waypoints; }
         const QPoint& GetCreateConnectionEndOffset() const     { return m_conEndOffset; }
         void SetCreateConnectionEndOffset(const QPoint& offset){ m_conEndOffset = offset; }
 
@@ -222,6 +225,7 @@ namespace EMStudio
 
         // connection info
         QPoint                      m_conStartOffset;
+        AZStd::vector<AZ::Vector2>  m_conWaypoints;
         QPoint                      m_conEndOffset;
         AZ::u16                     m_conPortNr;
         bool                        m_conIsInputPort;

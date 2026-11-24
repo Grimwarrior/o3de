@@ -18,6 +18,9 @@
 #include <EMotionStudio/Plugins/StandardPlugins/Source/AnimGraph/BlendGraphWidget.h>
 #include <EMotionStudio/Plugins/StandardPlugins/Source/AnimGraph/NodeConnection.h>
 #include <EMotionStudio/Plugins/StandardPlugins/Source/AnimGraph/NodeGraph.h>
+#include <EMotionStudio/Plugins/StandardPlugins/Source/AnimGraph/GraphNode.h>
+#include <QApplication>
+#include <QMouseEvent>
 
 namespace EMotionFX
 {
@@ -207,5 +210,72 @@ namespace EMotionFX
 
         EXPECT_FALSE(m_nodeGraph->GetIsRepositioningWaypoint());
         EXPECT_EQ(m_nodeGraph->GetRepositionedWaypointConnection(), nullptr);
+    }
+
+    TEST_F(BlendTreeWaypointTest, AltDraggingAWaypointBranchesANewWireFromIt)
+    {
+        const AZStd::vector<AZ::Vector2> pins{ AZ::Vector2(150.0f, 50.0f), AZ::Vector2(200.0f, 100.0f) };
+        CommandSystem::AdjustConnectionWaypoints(m_blendA, m_connectionA, pins);
+
+        AZStd::string result;
+        ASSERT_TRUE(CommandSystem::GetCommandManager()->ExecuteCommand(AZStd::string::format(
+            "AnimGraphCreateNode -animGraphID %u -type %s -parentName Tree -name BlendC -xPos 400 -yPos 300",
+            m_graph->GetID(), azrtti_typeid<BlendTreeBlend2Node>().ToString<AZStd::string>().c_str()), result)) << result.c_str();
+        AnimGraphNode* blendC = m_graph->RecursiveFindNodeByName("BlendC");
+        EMStudio::GraphNode* blendCGraphNode = m_nodeGraph->FindGraphNode(blendC);
+        ASSERT_NE(blendCGraphNode, nullptr);
+
+        // Alt-press on the second pin, the way the user grabs it.
+        const QPoint local = m_nodeGraph->GetTransform().map(QPoint(200, 100));
+        QMouseEvent press(QEvent::MouseButtonPress, QPointF(local), QPointF(m_blendGraphWidget->mapToGlobal(local)),
+            Qt::LeftButton, Qt::LeftButton, Qt::AltModifier);
+        QApplication::sendEvent(m_blendGraphWidget, &press);
+
+        ASSERT_TRUE(m_nodeGraph->GetIsCreatingConnection());
+        EXPECT_FALSE(m_nodeGraph->GetIsRepositioningWaypoint());
+        EXPECT_EQ(m_nodeGraph->GetCreateConnectionNode(), m_nodeConnectionA->GetSourceNode());
+        EXPECT_EQ(m_nodeGraph->GetCreateConnectionPortNr(), m_nodeConnectionA->GetOutputPortNr());
+        EXPECT_EQ(m_nodeGraph->GetCreateConnectionWaypoints(), pins);
+
+        // Dropping it on a port makes an ordinary connection from the original output, bent through the pins.
+        m_blendGraphWidget->OnCreateConnection(m_nodeGraph->GetCreateConnectionPortNr(), m_nodeGraph->GetCreateConnectionNode(), false,
+            BlendTreeBlend2Node::INPUTPORT_WEIGHT, blendCGraphNode, true, m_nodeGraph->GetCreateConnectionStartOffset(), QPoint());
+        m_nodeGraph->StopCreateConnection();
+        EXPECT_TRUE(m_nodeGraph->GetCreateConnectionWaypoints().empty());
+
+        const BlendTreeConnection* branch =
+            blendC->FindConnection(m_graph->RecursiveFindNodeByName("Weight"), 0, BlendTreeBlend2Node::INPUTPORT_WEIGHT);
+        ASSERT_NE(branch, nullptr);
+        EXPECT_EQ(branch->GetWaypoints(), pins);
+        EXPECT_EQ(m_connectionA->GetWaypoints(), pins);
+    }
+
+    TEST_F(BlendTreeWaypointTest, AltPressOnAnEarlierPinTakesOnlyThePinsBeforeIt)
+    {
+        const AZStd::vector<AZ::Vector2> pins{ AZ::Vector2(150.0f, 50.0f), AZ::Vector2(200.0f, 100.0f) };
+        CommandSystem::AdjustConnectionWaypoints(m_blendA, m_connectionA, pins);
+
+        const QPoint local = m_nodeGraph->GetTransform().map(QPoint(150, 50));
+        QMouseEvent press(QEvent::MouseButtonPress, QPointF(local), QPointF(m_blendGraphWidget->mapToGlobal(local)),
+            Qt::LeftButton, Qt::LeftButton, Qt::AltModifier);
+        QApplication::sendEvent(m_blendGraphWidget, &press);
+
+        ASSERT_TRUE(m_nodeGraph->GetIsCreatingConnection());
+        EXPECT_EQ(m_nodeGraph->GetCreateConnectionWaypoints(), AZStd::vector<AZ::Vector2>{ pins[0] });
+        m_nodeGraph->StopCreateConnection();
+    }
+
+    TEST_F(BlendTreeWaypointTest, PlainPressOnAWaypointStillMovesIt)
+    {
+        CommandSystem::AdjustConnectionWaypoints(m_blendA, m_connectionA, m_original);
+
+        const QPoint local = m_nodeGraph->GetTransform().map(QPoint(200, 100));
+        QMouseEvent press(QEvent::MouseButtonPress, QPointF(local), QPointF(m_blendGraphWidget->mapToGlobal(local)),
+            Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(m_blendGraphWidget, &press);
+
+        EXPECT_TRUE(m_nodeGraph->GetIsRepositioningWaypoint());
+        EXPECT_FALSE(m_nodeGraph->GetIsCreatingConnection());
+        m_nodeGraph->CancelRepositionWaypoint();
     }
 } // namespace EMotionFX

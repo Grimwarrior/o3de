@@ -920,6 +920,27 @@ namespace EMStudio
                     m_panning = false;
                     m_rectSelecting = false;
 
+                    // Alt-dragging a blend tree waypoint starts a new wire from the same output, bent through the waypoints up
+                    // to this one, so a waypoint works as a pin to branch from. The result is an ordinary direct connection.
+                    GraphNode* branchSourceNode = waypointConnection->GetSourceNode();
+                    if (m_altPressed
+                        && actionFilter.m_createConnections
+                        && waypointConnection->GetType() == NodeConnection::TYPE_ID
+                        && branchSourceNode)
+                    {
+                        const AZStd::vector<AZ::Vector2>& waypoints = *waypointConnection->GetWaypoints();
+                        const AZ::u16 sourcePortNr = waypointConnection->GetOutputPortNr();
+                        const QPoint pinPos(
+                            aznumeric_cast<int>(waypoints[waypointIndex].GetX()), aznumeric_cast<int>(waypoints[waypointIndex].GetY()));
+
+                        UpdateMouseCursor(mousePos, globalPos);
+                        m_activeGraph->StartCreateConnection(sourcePortNr, false, branchSourceNode,
+                            branchSourceNode->GetOutputPort(sourcePortNr), pinPos - branchSourceNode->GetRect().topLeft());
+                        m_activeGraph->SetCreateConnectionWaypoints(
+                            AZStd::vector<AZ::Vector2>(waypoints.begin(), waypoints.begin() + waypointIndex + 1));
+                        return;
+                    }
+
                     m_activeGraph->StartRepositionWaypoint(waypointConnection, waypointIndex, *waypointConnection->GetWaypoints());
                     return;
                 }

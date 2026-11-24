@@ -1535,6 +1535,7 @@ namespace EMStudio
         m_conNodeIndex       = portNode->GetModelIndex();
         m_conPort            = port;
         m_conStartOffset     = startOffset;
+        m_conWaypoints.clear();
     }
 
 
@@ -1644,6 +1645,7 @@ namespace EMStudio
         m_conPort            = nullptr;
         m_targetPort         = nullptr;
         m_conIsValid         = false;
+        m_conWaypoints.clear();
     }
 
     // render the connection we're creating, if any
