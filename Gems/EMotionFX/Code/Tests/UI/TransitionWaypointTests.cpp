@@ -174,3 +174,55 @@ TEST(TransitionWaypointRendering, FadeContinuesAcrossWaypoint)
     const QImage image = RenderRoutedTransition(0.45f);
     EXPECT_GT(image.pixelColor(110, 25).alpha(), 0);
 }
+
+TEST(TransitionConditionLayout, ShapesFollowThePathAroundAWaypoint)
+{
+    // A corner at (100, 0): too little room on either leg for all the shapes, so they have to turn the corner.
+    const QPoint points[] = { QPoint(0, 0), QPoint(100, 0), QPoint(100, 100) };
+    AZStd::vector<AZ::Vector2> centers;
+    ASSERT_TRUE(EMStudio::StateConnection::LayOutConditionShapes(points, 3, 20, centers));
+    ASSERT_EQ(centers.size(), size_t{ 20 });
+
+    size_t onFirstLeg = 0;
+    size_t onSecondLeg = 0;
+    const AZ::Vector2 corner(100.0f, 0.0f);
+    for (const AZ::Vector2& center : centers)
+    {
+        const bool onFirst = AZ::IsClose(center.GetY(), 0.0f, 0.01f) && center.GetX() <= 100.0f;
+        const bool onSecond = AZ::IsClose(center.GetX(), 100.0f, 0.01f) && center.GetY() >= 0.0f;
+        EXPECT_TRUE(onFirst || onSecond) << center.GetX() << ", " << center.GetY();
+        onFirstLeg += onFirst ? 1 : 0;
+        onSecondLeg += onSecond ? 1 : 0;
+
+        // The waypoint handle keeps a clear space around it.
+        EXPECT_GE(AZ::Vector2(center - corner).GetLength(), EMStudio::StateConnection::s_conditionGap * 0.5f);
+    }
+    EXPECT_GT(onFirstLeg, size_t{ 0 });
+    EXPECT_GT(onSecondLeg, size_t{ 0 });
+
+    // They stay in order along the path.
+    for (size_t i = 1; i < centers.size(); ++i)
+    {
+        const float before = centers[i - 1].GetX() + centers[i - 1].GetY();
+        const float after = centers[i].GetX() + centers[i].GetY();
+        EXPECT_GT(after, before);
+    }
+}
+
+TEST(TransitionConditionLayout, StraightTransitionCentresTheRow)
+{
+    const QPoint points[] = { QPoint(0, 0), QPoint(200, 0) };
+    AZStd::vector<AZ::Vector2> centers;
+    ASSERT_TRUE(EMStudio::StateConnection::LayOutConditionShapes(points, 2, 3, centers));
+    ASSERT_EQ(centers.size(), size_t{ 3 });
+    EXPECT_NEAR(centers[1].GetX(), 100.0f, 0.01f);
+    EXPECT_NEAR(centers[1].GetY(), 0.0f, 0.01f);
+}
+
+TEST(TransitionConditionLayout, TooShortPathShowsNothing)
+{
+    const QPoint points[] = { QPoint(0, 0), QPoint(20, 0) };
+    AZStd::vector<AZ::Vector2> centers;
+    EXPECT_FALSE(EMStudio::StateConnection::LayOutConditionShapes(points, 2, 10, centers));
+    EXPECT_TRUE(centers.empty());
+}

@@ -86,8 +86,6 @@ namespace EMStudio
         connect(&m_scaleTimer, &QTimer::timeout, this, &NodeGraph::UpdateAnimatedScale);
 
         m_replaceTransitionValid = false;
-        m_waypointConnection = nullptr;
-        m_waypointIndex = InvalidIndex;
 
         // Overlay
         m_font.setPixelSize(12);
@@ -1602,26 +1600,104 @@ namespace EMStudio
     }
 
 
-    void NodeGraph::StartRepositionWaypoint(NodeConnection* connection, size_t waypointIndex, const AZStd::vector<AZ::Vector2>& oldWaypoints)
+    NodeConnection* NodeGraph::GetRepositionedWaypointConnection() const
     {
-        m_waypointConnection = connection;
-        m_waypointIndex = waypointIndex;
-        m_waypointOldValues = oldWaypoints;
+        return m_waypointDrags.empty() ? nullptr : m_waypointDrags.front().m_connection;
     }
 
+    size_t NodeGraph::GetRepositionedWaypointIndex() const
+    {
+        return m_waypointDrags.empty() ? InvalidIndex : m_waypointDrags.front().m_index;
+    }
+
+    const AZStd::vector<AZ::Vector2>& NodeGraph::GetRepositionedWaypointOldValues() const
+    {
+        static const AZStd::vector<AZ::Vector2> noWaypoints;
+        return m_waypointDrags.empty() ? noWaypoints : m_waypointDrags.front().m_oldWaypoints;
+    }
+
+    void NodeGraph::FindSharedWaypoints(
+        NodeConnection* connection, size_t waypointIndex, AZStd::vector<AZStd::pair<NodeConnection*, size_t>>& outWaypoints)
+    {
+        outWaypoints.clear();
+        const AZStd::vector<AZ::Vector2>* waypoints = connection ? connection->GetWaypoints() : nullptr;
+        if (!waypoints || waypointIndex >= waypoints->size())
+        {
+            return;
+        }
+
+        outWaypoints.emplace_back(connection, waypointIndex);
+        GraphNode* sourceNode = connection->GetSourceNode();
+        if (connection->GetType() != NodeConnection::TYPE_ID || !sourceNode)
+        {
+            return;
+        }
+
+        const AZ::Vector2 pin = (*waypoints)[waypointIndex];
+        for (const GraphNodeByModelIndex::value_type& indexAndGraphNode : m_graphNodeByModelIndex)
+        {
+            GraphNode* graphNode = indexAndGraphNode.second.get();
+            const size_t numConnections = graphNode->GetNumConnections();
+            for (size_t c = 0; c < numConnections; ++c)
+            {
+                NodeConnection* other = graphNode->GetConnection(c);
+                if (other == connection
+                    || other->GetType() != NodeConnection::TYPE_ID
+                    || other->GetSourceNode() != sourceNode
+                    || other->GetOutputPortNr() != connection->GetOutputPortNr())
+                {
+                    continue;
+                }
+
+                const AZStd::vector<AZ::Vector2>* otherWaypoints = other->GetWaypoints();
+                if (!otherWaypoints)
+                {
+                    continue;
+                }
+
+                const auto shared = AZStd::find(otherWaypoints->begin(), otherWaypoints->end(), pin);
+                if (shared != otherWaypoints->end())
+                {
+                    outWaypoints.emplace_back(other, static_cast<size_t>(shared - otherWaypoints->begin()));
+                }
+            }
+        }
+    }
+
+    void NodeGraph::StartRepositionWaypoint(NodeConnection* connection, size_t waypointIndex, const AZStd::vector<AZ::Vector2>& oldWaypoints)
+    {
+        m_waypointDrags.clear();
+        m_waypointDrags.push_back({ connection, waypointIndex, oldWaypoints });
+
+        AZStd::vector<AZStd::pair<NodeConnection*, size_t>> shared;
+        FindSharedWaypoints(connection, waypointIndex, shared);
+        for (const auto& [sharedConnection, sharedIndex] : shared)
+        {
+            if (sharedConnection != connection)
+            {
+                m_waypointDrags.push_back({ sharedConnection, sharedIndex, *sharedConnection->GetWaypoints() });
+            }
+        }
+    }
+
+    void NodeGraph::MoveRepositionedWaypoints(const AZ::Vector2& position)
+    {
+        for (const RepositionedWaypoint& drag : m_waypointDrags)
+        {
+            drag.m_connection->SetWaypoint(drag.m_index, position);
+        }
+    }
 
     void NodeGraph::StopRepositionWaypoint()
     {
-        m_waypointConnection = nullptr;
-        m_waypointIndex = InvalidIndex;
-        m_waypointOldValues.clear();
+        m_waypointDrags.clear();
     }
 
     void NodeGraph::CancelRepositionWaypoint()
     {
-        if (m_waypointConnection)
+        for (const RepositionedWaypoint& drag : m_waypointDrags)
         {
-            m_waypointConnection->SetWaypoints(m_waypointOldValues);
+            drag.m_connection->SetWaypoints(drag.m_oldWaypoints);
         }
         StopRepositionWaypoint();
     }
@@ -2077,7 +2153,12 @@ namespace EMStudio
 
     void NodeGraph::OnDataChanged(const QModelIndex& modelIndex, const QVector<int>& roles)
     {
-        if (m_waypointConnection && m_waypointConnection->GetModelIndex() == modelIndex)
+        const bool draggedWaypointChanged = AZStd::any_of(m_waypointDrags.begin(), m_waypointDrags.end(),
+            [&modelIndex](const RepositionedWaypoint& drag)
+            {
+                return drag.m_connection->GetModelIndex() == modelIndex;
+            });
+        if (draggedWaypointChanged)
         {
             // Keep the command's new values instead of restoring the drag preview over an undo.
             StopRepositionWaypoint();

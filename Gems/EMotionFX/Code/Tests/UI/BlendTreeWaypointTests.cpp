@@ -138,9 +138,9 @@ namespace EMotionFX
     TEST_F(BlendTreeWaypointTest, FinishedDragIsOneUndoableCommand)
     {
         StartDrag();
-        const AZStd::vector<AZ::Vector2> oldWaypoints = m_nodeGraph->GetRepositionedWaypointOldValues();
+        const AZStd::vector<EMStudio::RepositionedWaypoint> drags = m_nodeGraph->GetRepositionedWaypoints();
         m_nodeGraph->StopRepositionWaypoint();
-        m_blendGraphWidget->CommitWaypoints(m_nodeConnectionA, oldWaypoints);
+        m_blendGraphWidget->CommitWaypoints(drags);
 
         EXPECT_EQ(m_connectionA->GetWaypoints(), m_dragged);
         EXPECT_TRUE(m_graph->GetDirtyFlag());
@@ -277,5 +277,89 @@ namespace EMotionFX
         EXPECT_TRUE(m_nodeGraph->GetIsRepositioningWaypoint());
         EXPECT_FALSE(m_nodeGraph->GetIsCreatingConnection());
         m_nodeGraph->CancelRepositionWaypoint();
+    }
+
+    TEST_F(BlendTreeWaypointTest, SharedPinMovesAndUndoesForEveryWire)
+    {
+        Select({ m_nodeConnectionA, m_nodeConnectionB });
+        m_blendGraphWidget->InsertWaypointOnSelectedConnections();
+        ASSERT_EQ(m_connectionA->GetWaypoints().size(), size_t{ 1 });
+        const AZStd::vector<AZ::Vector2> pinned = m_connectionA->GetWaypoints();
+
+        // Grabbing the pin on one wire drags the same pin on the other wire too.
+        m_nodeGraph->StartRepositionWaypoint(m_nodeConnectionA, 0, pinned);
+        ASSERT_EQ(m_nodeGraph->GetRepositionedWaypoints().size(), size_t{ 2 });
+        m_nodeGraph->MoveRepositionedWaypoints(m_dragged[0]);
+        EXPECT_EQ(m_connectionA->GetWaypoints(), m_dragged);
+        EXPECT_EQ(m_connectionB->GetWaypoints(), m_dragged);
+
+        const AZStd::vector<EMStudio::RepositionedWaypoint> drags = m_nodeGraph->GetRepositionedWaypoints();
+        m_nodeGraph->StopRepositionWaypoint();
+        m_blendGraphWidget->CommitWaypoints(drags);
+        EXPECT_EQ(m_connectionA->GetWaypoints(), m_dragged);
+        EXPECT_EQ(m_connectionB->GetWaypoints(), m_dragged);
+
+        // One move is one undo step for both wires.
+        AZStd::string result;
+        ASSERT_TRUE(CommandSystem::GetCommandManager()->Undo(result)) << result.c_str();
+        EXPECT_EQ(m_connectionA->GetWaypoints(), pinned);
+        EXPECT_EQ(m_connectionB->GetWaypoints(), pinned);
+    }
+
+    TEST_F(BlendTreeWaypointTest, CancellingASharedPinDragRestoresEveryWire)
+    {
+        Select({ m_nodeConnectionA, m_nodeConnectionB });
+        m_blendGraphWidget->InsertWaypointOnSelectedConnections();
+        const AZStd::vector<AZ::Vector2> pinned = m_connectionA->GetWaypoints();
+
+        m_nodeGraph->StartRepositionWaypoint(m_nodeConnectionB, 0, pinned);
+        m_nodeGraph->MoveRepositionedWaypoints(m_dragged[0]);
+        m_nodeGraph->CancelRepositionWaypoint();
+
+        EXPECT_EQ(m_connectionA->GetWaypoints(), pinned);
+        EXPECT_EQ(m_connectionB->GetWaypoints(), pinned);
+    }
+
+    TEST_F(BlendTreeWaypointTest, PinsOnlyShareWithinOneOutput)
+    {
+        CommandSystem::AdjustConnectionWaypoints(m_blendA, m_connectionA, m_original);
+        CommandSystem::AdjustConnectionWaypoints(m_blendB, m_connectionB, m_original);
+
+        AZStd::vector<AZStd::pair<EMStudio::NodeConnection*, size_t>> shared;
+        m_nodeGraph->FindSharedWaypoints(m_nodeConnectionA, 0, shared);
+        ASSERT_EQ(shared.size(), size_t{ 2 });
+        EXPECT_EQ(shared[0].first, m_nodeConnectionA);
+        EXPECT_EQ(shared[1].first, m_nodeConnectionB);
+
+        // A pin somewhere else on the other wire is not the same pin.
+        CommandSystem::AdjustConnectionWaypoints(m_blendB, m_connectionB, m_dragged);
+        m_nodeGraph->FindSharedWaypoints(m_nodeConnectionA, 0, shared);
+        EXPECT_EQ(shared.size(), size_t{ 1 });
+    }
+
+    TEST_F(BlendTreeWaypointTest, WireBranchedFromAPinSharesIt)
+    {
+        CommandSystem::AdjustConnectionWaypoints(m_blendA, m_connectionA, m_original);
+
+        // Branch from A's pin into B's weight input, which replaces B's direct wire.
+        m_nodeGraph->StartCreateConnection(m_nodeConnectionA->GetOutputPortNr(), false, m_nodeConnectionA->GetSourceNode(),
+            m_nodeConnectionA->GetSourceNode()->GetOutputPort(m_nodeConnectionA->GetOutputPortNr()), QPoint());
+        m_nodeGraph->SetCreateConnectionWaypoints(m_original);
+        m_blendGraphWidget->OnCreateConnection(m_nodeConnectionA->GetOutputPortNr(), m_nodeConnectionA->GetSourceNode(), false,
+            BlendTreeBlend2Node::INPUTPORT_WEIGHT, m_nodeGraph->FindGraphNode(m_blendB), true, QPoint(), QPoint());
+        m_nodeGraph->StopCreateConnection();
+
+        const BlendTreeConnection* branch =
+            m_blendB->FindConnection(m_graph->RecursiveFindNodeByName("Weight"), 0, BlendTreeBlend2Node::INPUTPORT_WEIGHT);
+        ASSERT_NE(branch, nullptr);
+        EXPECT_EQ(branch->GetWaypoints(), m_original);
+
+        // Moving the pin from the original wire takes the branch along.
+        m_nodeGraph->StartRepositionWaypoint(m_nodeConnectionA, 0, m_original);
+        EXPECT_EQ(m_nodeGraph->GetRepositionedWaypoints().size(), size_t{ 2 });
+        m_nodeGraph->MoveRepositionedWaypoints(m_dragged[0]);
+        EXPECT_EQ(branch->GetWaypoints(), m_dragged);
+        m_nodeGraph->CancelRepositionWaypoint();
+        EXPECT_EQ(branch->GetWaypoints(), m_original);
     }
 } // namespace EMotionFX

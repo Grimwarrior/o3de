@@ -38,6 +38,14 @@ namespace EMStudio
     class StateConnection;
     class ZoomableLineEdit;
 
+    // One waypoint being dragged: the connection holding it, its index, and the connection's waypoints before the drag.
+    struct RepositionedWaypoint
+    {
+        NodeConnection* m_connection = nullptr;
+        size_t m_index = InvalidIndex;
+        AZStd::vector<AZ::Vector2> m_oldWaypoints;
+    };
+
     class NodeGraph
         : public QObject
     {
@@ -86,14 +94,23 @@ namespace EMStudio
         bool GetReplaceTransitionValid() const                              { return m_replaceTransitionValid; }
         void RenderReplaceTransition(QPainter& painter);
 
-        bool GetIsRepositioningWaypoint() const { return (m_waypointConnection != nullptr); }
-        NodeConnection* GetRepositionedWaypointConnection() const { return m_waypointConnection; }
-        size_t GetRepositionedWaypointIndex() const { return m_waypointIndex; }
-        const AZStd::vector<AZ::Vector2>& GetRepositionedWaypointOldValues() const { return m_waypointOldValues; }
+        bool GetIsRepositioningWaypoint() const { return !m_waypointDrags.empty(); }
+        // The waypoint that was grabbed. Every waypoint dragged along with it is in GetRepositionedWaypoints().
+        NodeConnection* GetRepositionedWaypointConnection() const;
+        size_t GetRepositionedWaypointIndex() const;
+        const AZStd::vector<AZ::Vector2>& GetRepositionedWaypointOldValues() const;
+        const AZStd::vector<RepositionedWaypoint>& GetRepositionedWaypoints() const { return m_waypointDrags; }
 
+        // Starts dragging the given waypoint, and with it every waypoint it shares a pin with (see FindSharedWaypoints).
         void StartRepositionWaypoint(NodeConnection* connection, size_t waypointIndex, const AZStd::vector<AZ::Vector2>& oldWaypoints);
+        void MoveRepositionedWaypoints(const AZ::Vector2& position);
         void StopRepositionWaypoint();
         void CancelRepositionWaypoint();
+
+        // Blend tree wires leaving the same output through a waypoint at the same spot share it as one pin: it moves and
+        // goes away for all of them together. Adds the given waypoint first, then the ones on other wires. A transition
+        // waypoint is never shared.
+        void FindSharedWaypoints(NodeConnection* connection, size_t waypointIndex, AZStd::vector<AZStd::pair<NodeConnection*, size_t>>& outWaypoints);
 
         GraphNode* GetCreateConnectionNode() const;
         NodeConnection* GetRelinkConnection()                  { return m_relinkConnection; }
@@ -246,9 +263,7 @@ namespace EMStudio
         GraphNode*                  m_replaceTransitionTargetNode;
         bool                        m_replaceTransitionValid;
 
-        NodeConnection*             m_waypointConnection; // nullptr when not dragging a waypoint
-        size_t                      m_waypointIndex;
-        AZStd::vector<AZ::Vector2>  m_waypointOldValues;
+        AZStd::vector<RepositionedWaypoint> m_waypointDrags; // empty when not dragging a waypoint
 
         static constexpr qreal      s_minSubgridPixelSpacing = 6.0; // closer sub grid lines are not drawn
         QPen                        m_subgridPen;

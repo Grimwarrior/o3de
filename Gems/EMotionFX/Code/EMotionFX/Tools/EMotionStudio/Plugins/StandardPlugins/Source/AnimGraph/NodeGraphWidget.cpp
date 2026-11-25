@@ -525,9 +525,8 @@ namespace EMStudio
             // check if we are dragging a waypoint of a transition or a blend tree connection
             if (m_activeGraph->GetIsRepositioningWaypoint())
             {
-                NodeConnection* connection = m_activeGraph->GetRepositionedWaypointConnection();
                 const QPoint snappedPos = SnapLocalToGrid(globalPos);
-                connection->SetWaypoint(m_activeGraph->GetRepositionedWaypointIndex(),
+                m_activeGraph->MoveRepositionedWaypoints(
                     AZ::Vector2(aznumeric_cast<float>(snappedPos.x()), aznumeric_cast<float>(snappedPos.y())));
             }
 
@@ -1280,11 +1279,10 @@ namespace EMStudio
             // in case we dragged a waypoint
             if (m_activeGraph->GetIsRepositioningWaypoint())
             {
-                NodeConnection* connection = m_activeGraph->GetRepositionedWaypointConnection();
-                const AZStd::vector<AZ::Vector2> oldWaypoints = m_activeGraph->GetRepositionedWaypointOldValues();
+                const AZStd::vector<RepositionedWaypoint> drags = m_activeGraph->GetRepositionedWaypoints();
                 m_activeGraph->StopRepositionWaypoint();
 
-                CommitWaypoints(connection, oldWaypoints);
+                CommitWaypoints(drags);
 
                 m_leftMousePressed = false;
                 UpdateMouseCursor(mousePos, globalPos);
@@ -1739,10 +1737,9 @@ namespace EMStudio
         AZ_UNUSED(endOffset);
     }
 
-    void NodeGraphWidget::CommitWaypoints(NodeConnection* connection, const AZStd::vector<AZ::Vector2>& oldWaypoints)
+    void NodeGraphWidget::CommitWaypoints(const AZStd::vector<RepositionedWaypoint>& drags)
     {
-        AZ_UNUSED(connection);
-        AZ_UNUSED(oldWaypoints);
+        AZ_UNUSED(drags);
     }
 
     void NodeGraphWidget::ReplaceTransition(NodeConnection* connection, QPoint oldStartOffset, QPoint oldEndOffset,

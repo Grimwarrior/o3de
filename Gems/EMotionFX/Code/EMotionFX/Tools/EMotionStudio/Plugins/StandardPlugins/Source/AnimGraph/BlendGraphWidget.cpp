@@ -1753,9 +1753,40 @@ namespace EMStudio
             return;
         }
 
-        AZStd::vector<AZ::Vector2> waypoints = *connection->GetWaypoints();
-        waypoints.erase(waypoints.begin() + waypointIndex);
-        AdjustWaypoints(connection, waypoints);
+        // A pin shared by several wires goes away from all of them.
+        AZStd::vector<AZStd::pair<NodeConnection*, size_t>> shared;
+        m_activeGraph->FindSharedWaypoints(connection, waypointIndex, shared);
+
+        MCore::CommandGroup commandGroup(shared.size() == 1 ? "Remove waypoint" : "Remove shared waypoint");
+        commandGroup.SetContinueAfterError(false);
+        commandGroup.SetReturnFalseAfterError(true);
+        for (const auto& [sharedConnection, sharedIndex] : shared)
+        {
+            AZStd::vector<AZ::Vector2> waypoints = *sharedConnection->GetWaypoints();
+            waypoints.erase(waypoints.begin() + sharedIndex);
+            AdjustWaypoints(sharedConnection, waypoints, &commandGroup);
+        }
+
+        ExecuteWaypointCommands(commandGroup);
+    }
+
+    bool BlendGraphWidget::LeaveOneOutput(const AZStd::vector<NodeConnection*>& connections) const
+    {
+        if (connections.empty())
+        {
+            return false;
+        }
+
+        GraphNode* sourceNode = connections.front()->GetSourceNode();
+        const AZ::u16 sourcePort = connections.front()->GetOutputPortNr();
+        return sourceNode
+            && AZStd::all_of(connections.begin(), connections.end(),
+                [sourceNode, sourcePort](NodeConnection* connection)
+                {
+                    return connection->GetType() == NodeConnection::TYPE_ID
+                        && connection->GetSourceNode() == sourceNode
+                        && connection->GetOutputPortNr() == sourcePort;
+                });
     }
 
     void BlendGraphWidget::RemoveAllWaypoints(NodeConnection* connection)
@@ -1780,9 +1811,14 @@ namespace EMStudio
             return;
         }
 
-        // Several wires bent through one point read as a single wire that splits there.
+        // Several wires leaving one output, bent through one point, read as a single wire that splits there.
         if (connections.size() > 1)
         {
+            if (!LeaveOneOutput(connections))
+            {
+                return;
+            }
+
             QAction* addWaypointAction = menu.addAction(tr("Add shared waypoint"));
             connect(addWaypointAction, &QAction::triggered, this,
                 [this, connections, globalPos]()
@@ -1856,9 +1892,9 @@ namespace EMStudio
 
         const AZStd::vector<NodeConnection*> connections = m_activeGraph->GetSelectedNodeConnections();
 
-        // Blend tree wires selected together usually fan out of one port, so they share one bend point and
-        // read as a single wire that splits there. Transitions each get their own.
-        if (connections.size() > 1 && !CheckIfIsStateMachine())
+        // Blend tree wires fanning out of one port share one bend point and read as a single wire that splits there.
+        // Other wires, and transitions, each get their own.
+        if (connections.size() > 1 && LeaveOneOutput(connections))
         {
             QPoint midpointSum;
             for (NodeConnection* connection : connections)
@@ -1952,19 +1988,28 @@ namespace EMStudio
         ExecuteWaypointCommands(commandGroup);
     }
 
-    void BlendGraphWidget::CommitWaypoints(NodeConnection* connection, const AZStd::vector<AZ::Vector2>& oldWaypoints)
+    void BlendGraphWidget::CommitWaypoints(const AZStd::vector<RepositionedWaypoint>& drags)
     {
-        const AZStd::vector<AZ::Vector2>* currentWaypoints = connection->GetWaypoints();
-        if (!currentWaypoints || *currentWaypoints == oldWaypoints)
+        MCore::CommandGroup commandGroup(drags.size() == 1 ? "Move waypoint" : "Move shared waypoint");
+        commandGroup.SetContinueAfterError(false);
+        commandGroup.SetReturnFalseAfterError(true);
+
+        for (const RepositionedWaypoint& drag : drags)
         {
-            return;
+            const AZStd::vector<AZ::Vector2>* currentWaypoints = drag.m_connection->GetWaypoints();
+            if (!currentWaypoints || *currentWaypoints == drag.m_oldWaypoints)
+            {
+                continue;
+            }
+
+            const AZStd::vector<AZ::Vector2> newWaypoints = *currentWaypoints;
+
+            // Put the drag preview back before running the command, so undo captures the values from before the drag.
+            drag.m_connection->SetWaypoints(drag.m_oldWaypoints);
+            AdjustWaypoints(drag.m_connection, newWaypoints, &commandGroup);
         }
 
-        const AZStd::vector<AZ::Vector2> newWaypoints = *currentWaypoints;
-
-        // Put the drag preview back before running the command, so undo captures the values from before the drag.
-        connection->SetWaypoints(oldWaypoints);
-        AdjustWaypoints(connection, newWaypoints);
+        ExecuteWaypointCommands(commandGroup);
     }
 
     void BlendGraphWidget::ReplaceTransition(NodeConnection* connection, QPoint oldStartOffset, QPoint oldEndOffset, GraphNode* oldSourceNode, GraphNode* oldTargetNode, GraphNode* newSourceNode, GraphNode* newTargetNode)
