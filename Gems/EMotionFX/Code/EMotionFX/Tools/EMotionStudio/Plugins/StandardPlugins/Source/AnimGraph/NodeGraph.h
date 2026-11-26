@@ -33,6 +33,7 @@ namespace EMStudio
     // forward declarations
     class GraphNode;
     class NodeConnection;
+    class PinnedWire;
     class NodeGraphWidget;
     class NodePort;
     class StateConnection;
@@ -111,6 +112,12 @@ namespace EMStudio
         // goes away for all of them together. Adds the given waypoint first, then the ones on other wires. A transition
         // waypoint is never shared.
         void FindSharedWaypoints(NodeConnection* connection, size_t waypointIndex, AZStd::vector<AZStd::pair<NodeConnection*, size_t>>& outWaypoints);
+
+        // The wires of this graph that end at a pin (see PinnedWire), brought in line with the nodes' data first.
+        const AZStd::vector<AZStd::unique_ptr<PinnedWire>>& GetPinnedWires();
+        PinnedWire* FindPinnedWire(const EMotionFX::AnimGraphNode* node, size_t wireIndex);
+        // Returns the pinned wire whose waypoint or pin is under the given point, or nullptr.
+        PinnedWire* FindPinnedWireWaypoint(const QPoint& mousePos, size_t& outWaypointIndex);
 
         GraphNode* GetCreateConnectionNode() const;
         NodeConnection* GetRelinkConnection()                  { return m_relinkConnection; }
@@ -264,6 +271,10 @@ namespace EMStudio
         bool                        m_replaceTransitionValid;
 
         AZStd::vector<RepositionedWaypoint> m_waypointDrags; // empty when not dragging a waypoint
+
+        // Rebuilt from the nodes' data whenever the set of pinned wires changes. They only point at their source graph node.
+        void SyncPinnedWires();
+        AZStd::vector<AZStd::unique_ptr<PinnedWire>> m_pinnedWires;
 
         static constexpr qreal      s_minSubgridPixelSpacing = 6.0; // closer sub grid lines are not drawn
         QPen                        m_subgridPen;

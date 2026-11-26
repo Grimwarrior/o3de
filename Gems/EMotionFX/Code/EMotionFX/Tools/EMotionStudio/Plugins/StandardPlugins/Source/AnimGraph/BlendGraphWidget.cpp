@@ -6,6 +6,7 @@
  *
  */
 
+#include <AzCore/std/sort.h>
 #include <AzQtComponents/Components/Widgets/ColorPicker.h>
 #include <AzQtComponents/Utilities/Conversions.h>
 #include <EMotionFX/CommandSystem/Source/AnimGraphConnectionCommands.h>
@@ -592,6 +593,21 @@ namespace EMStudio
         }
 
         m_contextMenuEventMousePos = mousePos;
+
+        // Pinned wires are not selectable, so a right-click on one of their waypoints or pins opens their menu directly.
+        size_t pinnedWaypointIndex = InvalidIndex;
+        PinnedWire* pinnedWire = nodeGraph->FindPinnedWireWaypoint(LocalToGlobal(mousePos), pinnedWaypointIndex);
+        if (pinnedWire && actionFilter.m_editConnections && !nodeGraph->IsInReferencedGraph())
+        {
+            QMenu pinnedWireMenu(this);
+            AddPinnedWireMenuEntries(pinnedWireMenu, pinnedWire, pinnedWaypointIndex);
+            if (!pinnedWireMenu.isEmpty())
+            {
+                pinnedWireMenu.exec(globalMousePos);
+                return;
+            }
+        }
+
         const AZStd::vector<EMotionFX::AnimGraphNode*> selectedAnimGraphNodes = nodeGraph->GetSelectedAnimGraphNodes();
 
         const AZStd::vector<NodeConnection*> selectedConnections = nodeGraph->GetSelectedNodeConnections();
@@ -1686,6 +1702,17 @@ namespace EMStudio
     void BlendGraphWidget::AdjustWaypoints(
         NodeConnection* connection, const AZStd::vector<AZ::Vector2>& waypoints, MCore::CommandGroup* commandGroup)
     {
+        if (connection->GetType() == PinnedWire::TYPE_ID)
+        {
+            // A pinned wire that loses its last waypoint loses its pin, so it goes away.
+            const PinnedWire* pinnedWire = static_cast<PinnedWire*>(connection);
+            if (const EMotionFX::AnimGraphNode* node = pinnedWire->GetAnimGraphNode())
+            {
+                CommandSystem::AdjustPinnedWire(node, pinnedWire->GetWireIndex(), waypoints, commandGroup);
+            }
+            return;
+        }
+
         if (const EMotionFX::AnimGraphStateTransition* transition = FindTransitionForConnection(connection))
         {
             CommandSystem::AdjustTransitionWaypoints(transition, waypoints, commandGroup);
@@ -1756,6 +1783,19 @@ namespace EMStudio
         // A pin shared by several wires goes away from all of them.
         AZStd::vector<AZStd::pair<NodeConnection*, size_t>> shared;
         m_activeGraph->FindSharedWaypoints(connection, waypointIndex, shared);
+
+        // A pinned wire left without waypoints is removed, which renumbers the later pinned wires of its node, so those go first.
+        const auto pinnedWireIndex = [](NodeConnection* sharedConnection)
+        {
+            return sharedConnection->GetType() == PinnedWire::TYPE_ID
+                ? static_cast<int64_t>(static_cast<PinnedWire*>(sharedConnection)->GetWireIndex())
+                : static_cast<int64_t>(-1);
+        };
+        AZStd::stable_sort(shared.begin(), shared.end(),
+            [&pinnedWireIndex](const auto& left, const auto& right)
+            {
+                return pinnedWireIndex(left.first) > pinnedWireIndex(right.first);
+            });
 
         MCore::CommandGroup commandGroup(shared.size() == 1 ? "Remove waypoint" : "Remove shared waypoint");
         commandGroup.SetContinueAfterError(false);
@@ -1997,6 +2037,66 @@ namespace EMStudio
         }
 
         ExecuteWaypointCommands(commandGroup);
+    }
+
+    void BlendGraphWidget::OnCreatePinnedWire(AZ::u16 sourcePortNr, GraphNode* sourceNode, const QPoint& pinPosition)
+    {
+        if (!m_activeGraph || m_activeGraph->IsInReferencedGraph() || CheckIfIsStateMachine()
+            || !sourceNode || sourcePortNr >= sourceNode->GetNumOutputPorts())
+        {
+            return;
+        }
+
+        const EMotionFX::AnimGraphNode* node = sourceNode->GetModelIndex().data(AnimGraphModel::ROLE_NODE_POINTER).value<EMotionFX::AnimGraphNode*>();
+        if (!node)
+        {
+            return;
+        }
+
+        // A wire branched off a pin keeps the bend points it was drawn through, and ends at a new pin where it was dropped.
+        AZStd::vector<AZ::Vector2> waypoints = m_activeGraph->GetCreateConnectionWaypoints();
+        const AZ::Vector2 pin(aznumeric_cast<float>(pinPosition.x()), aznumeric_cast<float>(pinPosition.y()));
+
+        // Dropping it back on the pin it came from, or right next to the output, would only stack a copy.
+        const QPoint portCenter = sourceNode->GetOutputPort(sourcePortNr)->GetRect().center();
+        if ((!waypoints.empty() && waypoints.back() == pin)
+            || (pinPosition - portCenter).manhattanLength() < aznumeric_cast<int>(2 * s_snapCellSize))
+        {
+            return;
+        }
+
+        waypoints.push_back(pin);
+        CommandSystem::AddPinnedWire(node, sourcePortNr, waypoints);
+    }
+
+    void BlendGraphWidget::AddPinnedWireMenuEntries(QMenu& menu, PinnedWire* pinnedWire, size_t waypointIndex)
+    {
+        const AZStd::vector<AZ::Vector2>* waypoints = pinnedWire ? pinnedWire->GetWaypoints() : nullptr;
+        if (!waypoints || waypointIndex >= waypoints->size())
+        {
+            return;
+        }
+
+        // A bend point before the pin can go on its own. Wires branched off it keep their own copy.
+        if (waypointIndex + 1 < waypoints->size())
+        {
+            QAction* removeWaypointAction = menu.addAction(tr("Remove waypoint"));
+            connect(removeWaypointAction, &QAction::triggered, this,
+                [this, pinnedWire, waypointIndex]()
+                {
+                    RemoveWaypoint(pinnedWire, waypointIndex);
+                });
+        }
+
+        // Wires branched off the pin are separate connections, so they stay.
+        QAction* removePinnedWireAction = menu.addAction(tr("Remove pinned wire"));
+        const EMotionFX::AnimGraphNode* node = pinnedWire->GetAnimGraphNode();
+        const size_t wireIndex = pinnedWire->GetWireIndex();
+        connect(removePinnedWireAction, &QAction::triggered, this,
+            [node, wireIndex]()
+            {
+                CommandSystem::RemovePinnedWire(node, wireIndex);
+            });
     }
 
     void BlendGraphWidget::CommitWaypoints(const AZStd::vector<RepositionedWaypoint>& drags)

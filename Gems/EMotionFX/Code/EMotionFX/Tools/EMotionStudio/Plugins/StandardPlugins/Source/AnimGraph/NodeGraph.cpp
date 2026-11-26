@@ -103,6 +103,7 @@ namespace EMStudio
     // destructor
     NodeGraph::~NodeGraph()
     {
+        m_pinnedWires.clear();
         m_graphNodeByModelIndex.clear();
 
         delete m_fontMetrics;
@@ -661,8 +662,96 @@ namespace EMStudio
             }
         }
 
+        return FindPinnedWireWaypoint(mousePos, outWaypointIndex);
+    }
+
+    PinnedWire* NodeGraph::FindPinnedWireWaypoint(const QPoint& mousePos, size_t& outWaypointIndex)
+    {
+        SyncPinnedWires();
+        for (const AZStd::unique_ptr<PinnedWire>& pinnedWire : m_pinnedWires)
+        {
+            const size_t waypointIndex = pinnedWire->FindWaypoint(mousePos);
+            if (waypointIndex != InvalidIndex)
+            {
+                outWaypointIndex = waypointIndex;
+                return pinnedWire.get();
+            }
+        }
+
         outWaypointIndex = InvalidIndex;
         return nullptr;
+    }
+
+    const AZStd::vector<AZStd::unique_ptr<PinnedWire>>& NodeGraph::GetPinnedWires()
+    {
+        SyncPinnedWires();
+        return m_pinnedWires;
+    }
+
+    PinnedWire* NodeGraph::FindPinnedWire(const EMotionFX::AnimGraphNode* node, size_t wireIndex)
+    {
+        SyncPinnedWires();
+        for (const AZStd::unique_ptr<PinnedWire>& pinnedWire : m_pinnedWires)
+        {
+            if (pinnedWire->GetAnimGraphNode() == node && pinnedWire->GetWireIndex() == wireIndex)
+            {
+                return pinnedWire.get();
+            }
+        }
+        return nullptr;
+    }
+
+    void NodeGraph::SyncPinnedWires()
+    {
+        size_t wireCount = 0;
+        bool unchanged = true;
+        for (const GraphNodeByModelIndex::value_type& indexAndGraphNode : m_graphNodeByModelIndex)
+        {
+            GraphNode* graphNode = indexAndGraphNode.second.get();
+            const EMotionFX::AnimGraphNode* animGraphNode =
+                graphNode->GetModelIndex().data(AnimGraphModel::ROLE_NODE_POINTER).value<EMotionFX::AnimGraphNode*>();
+            const size_t numWires = animGraphNode ? animGraphNode->GetPinnedWires().size() : 0;
+            for (size_t i = 0; i < numWires; ++i, ++wireCount)
+            {
+                if (unchanged
+                    && (wireCount >= m_pinnedWires.size()
+                        || m_pinnedWires[wireCount]->GetSourceNode() != graphNode
+                        || m_pinnedWires[wireCount]->GetWireIndex() != i))
+                {
+                    unchanged = false;
+                }
+            }
+        }
+
+        if (unchanged && wireCount == m_pinnedWires.size())
+        {
+            return;
+        }
+
+        // Rebuilding frees the pinned wires a waypoint drag may be holding on to.
+        const bool draggingPinnedWire = AZStd::any_of(m_waypointDrags.begin(), m_waypointDrags.end(),
+            [](const RepositionedWaypoint& drag)
+            {
+                return drag.m_connection->GetType() == PinnedWire::TYPE_ID;
+            });
+        if (draggingPinnedWire)
+        {
+            StopRepositionWaypoint();
+        }
+
+        m_pinnedWires.clear();
+        m_pinnedWires.reserve(wireCount);
+        for (const GraphNodeByModelIndex::value_type& indexAndGraphNode : m_graphNodeByModelIndex)
+        {
+            GraphNode* graphNode = indexAndGraphNode.second.get();
+            const EMotionFX::AnimGraphNode* animGraphNode =
+                graphNode->GetModelIndex().data(AnimGraphModel::ROLE_NODE_POINTER).value<EMotionFX::AnimGraphNode*>();
+            const size_t numWires = animGraphNode ? animGraphNode->GetPinnedWires().size() : 0;
+            for (size_t i = 0; i < numWires; ++i)
+            {
+                m_pinnedWires.emplace_back(AZStd::make_unique<PinnedWire>(this, graphNode, i));
+            }
+        }
     }
 
 
@@ -808,6 +897,14 @@ namespace EMStudio
         {
             GraphNode* graphNode = indexAndGraphNode.second.get();
             graphNode->RenderConnections(selectionModel, painter, &connectionsPen, &connectionsBrush, scaledVisibleRect, stepSize);
+        }
+
+        // Wires that end at a pin, drawn over the connections so their pins stay visible.
+        SyncPinnedWires();
+        for (const AZStd::unique_ptr<PinnedWire>& pinnedWire : m_pinnedWires)
+        {
+            pinnedWire->Update(visibleRect, mousePos);
+            pinnedWire->Render(selectionModel, painter, &connectionsPen, &connectionsBrush, stepSize, scaledVisibleRect, 1.0f, false);
         }
 #ifdef GRAPH_PERFORMANCE_INFO
         MCore::LogInfo("   Connections: %.2f ms", connectionsTimer.GetTime() * 1000);
@@ -1628,12 +1725,34 @@ namespace EMStudio
 
         outWaypoints.emplace_back(connection, waypointIndex);
         GraphNode* sourceNode = connection->GetSourceNode();
-        if (connection->GetType() != NodeConnection::TYPE_ID || !sourceNode)
+        const auto leavesTheSameOutput = [connection, sourceNode](NodeConnection* other)
+        {
+            return other != connection
+                && (other->GetType() == NodeConnection::TYPE_ID || other->GetType() == PinnedWire::TYPE_ID)
+                && other->GetSourceNode() == sourceNode
+                && other->GetOutputPortNr() == connection->GetOutputPortNr();
+        };
+        if ((connection->GetType() != NodeConnection::TYPE_ID && connection->GetType() != PinnedWire::TYPE_ID) || !sourceNode)
         {
             return;
         }
 
         const AZ::Vector2 pin = (*waypoints)[waypointIndex];
+        const auto addIfShared = [&outWaypoints, &pin](NodeConnection* other)
+        {
+            const AZStd::vector<AZ::Vector2>* otherWaypoints = other->GetWaypoints();
+            if (!otherWaypoints)
+            {
+                return;
+            }
+
+            const auto shared = AZStd::find(otherWaypoints->begin(), otherWaypoints->end(), pin);
+            if (shared != otherWaypoints->end())
+            {
+                outWaypoints.emplace_back(other, static_cast<size_t>(shared - otherWaypoints->begin()));
+            }
+        };
+
         for (const GraphNodeByModelIndex::value_type& indexAndGraphNode : m_graphNodeByModelIndex)
         {
             GraphNode* graphNode = indexAndGraphNode.second.get();
@@ -1641,25 +1760,19 @@ namespace EMStudio
             for (size_t c = 0; c < numConnections; ++c)
             {
                 NodeConnection* other = graphNode->GetConnection(c);
-                if (other == connection
-                    || other->GetType() != NodeConnection::TYPE_ID
-                    || other->GetSourceNode() != sourceNode
-                    || other->GetOutputPortNr() != connection->GetOutputPortNr())
+                if (leavesTheSameOutput(other))
                 {
-                    continue;
+                    addIfShared(other);
                 }
+            }
+        }
 
-                const AZStd::vector<AZ::Vector2>* otherWaypoints = other->GetWaypoints();
-                if (!otherWaypoints)
-                {
-                    continue;
-                }
-
-                const auto shared = AZStd::find(otherWaypoints->begin(), otherWaypoints->end(), pin);
-                if (shared != otherWaypoints->end())
-                {
-                    outWaypoints.emplace_back(other, static_cast<size_t>(shared - otherWaypoints->begin()));
-                }
+        SyncPinnedWires();
+        for (const AZStd::unique_ptr<PinnedWire>& pinnedWire : m_pinnedWires)
+        {
+            if (leavesTheSameOutput(pinnedWire.get()))
+            {
+                addIfShared(pinnedWire.get());
             }
         }
     }
@@ -2095,6 +2208,9 @@ namespace EMStudio
     void NodeGraph::OnRowsAboutToBeRemoved(const QModelIndexList& modelIndexes)
     {
         CancelRepositionWaypoint();
+
+        // A pinned wire points at its source graph node, which may be about to go. They are rebuilt when next needed.
+        m_pinnedWires.clear();
 
         for (const QModelIndex& modelIndex : modelIndexes)
         {

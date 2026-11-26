@@ -429,4 +429,160 @@ namespace EMotionFX
         EXPECT_EQ(m_connectionA->GetWaypoints().size(), size_t{ 2 });
         EXPECT_EQ(otherConnection->GetWaypoints().size(), size_t{ 2 });
     }
+
+    class BlendTreePinnedWireTest : public BlendTreeWaypointTest
+    {
+    protected:
+        void SetUp() override
+        {
+            BlendTreeWaypointTest::SetUp();
+            m_weight = m_graph->RecursiveFindNodeByName("Weight");
+            m_weightGraphNode = m_nodeGraph->FindGraphNode(m_weight);
+            ASSERT_NE(m_weightGraphNode, nullptr);
+        }
+
+        void PressAt(const QPoint& graphPos, Qt::KeyboardModifiers modifiers)
+        {
+            const QPoint local = m_nodeGraph->GetTransform().map(graphPos);
+            QMouseEvent press(QEvent::MouseButtonPress, QPointF(local), QPointF(m_blendGraphWidget->mapToGlobal(local)),
+                Qt::LeftButton, Qt::LeftButton, modifiers);
+            QApplication::sendEvent(m_blendGraphWidget, &press);
+        }
+
+        AnimGraphNode* m_weight = nullptr;
+        EMStudio::GraphNode* m_weightGraphNode = nullptr;
+        const AZ::Vector2 m_bend{ 150.0f, 250.0f };
+        const AZ::Vector2 m_pin{ 300.0f, 400.0f };
+    };
+
+    TEST_F(BlendTreePinnedWireTest, AltDropOnEmptySpaceLeavesAPinnedWire)
+    {
+        m_nodeGraph->StartCreateConnection(0, false, m_weightGraphNode, m_weightGraphNode->GetOutputPort(0), QPoint());
+        m_blendGraphWidget->OnCreatePinnedWire(0, m_weightGraphNode, QPoint(300, 400));
+        m_nodeGraph->StopCreateConnection();
+
+        ASSERT_EQ(m_weight->GetPinnedWires().size(), size_t{ 1 });
+        EXPECT_EQ(m_weight->GetPinnedWires()[0], BlendTreePinnedWire(0, { m_pin }));
+        EXPECT_NE(m_nodeGraph->FindPinnedWire(m_weight, 0), nullptr);
+
+        AZStd::string result;
+        ASSERT_TRUE(CommandSystem::GetCommandManager()->Undo(result)) << result.c_str();
+        EXPECT_TRUE(m_weight->GetPinnedWires().empty());
+        EXPECT_EQ(m_nodeGraph->FindPinnedWire(m_weight, 0), nullptr);
+    }
+
+    TEST_F(BlendTreePinnedWireTest, DroppingBackOnThePinItCameFromMakesNothing)
+    {
+        m_weight->SetPinnedWires({ BlendTreePinnedWire(0, { m_pin }) });
+
+        m_nodeGraph->StartCreateConnection(0, false, m_weightGraphNode, m_weightGraphNode->GetOutputPort(0), QPoint());
+        m_nodeGraph->SetCreateConnectionWaypoints({ m_pin });
+        m_blendGraphWidget->OnCreatePinnedWire(0, m_weightGraphNode, QPoint(300, 400));
+        m_nodeGraph->StopCreateConnection();
+
+        EXPECT_EQ(m_weight->GetPinnedWires().size(), size_t{ 1 });
+    }
+
+    TEST_F(BlendTreePinnedWireTest, PinnedWireIsFoundAtItsPinAndRoutesToIt)
+    {
+        m_weight->SetPinnedWires({ BlendTreePinnedWire(0, { m_bend, m_pin }) });
+
+        size_t waypointIndex = InvalidIndex;
+        EMStudio::PinnedWire* pinnedWire = m_nodeGraph->FindPinnedWireWaypoint(QPoint(300, 400), waypointIndex);
+        ASSERT_NE(pinnedWire, nullptr);
+        EXPECT_EQ(waypointIndex, size_t{ 1 });
+        EXPECT_EQ(m_nodeGraph->FindWaypoint(QPoint(150, 250), waypointIndex), pinnedWire);
+        EXPECT_EQ(waypointIndex, size_t{ 0 });
+
+        AZStd::vector<QPoint> path;
+        pinnedWire->CalcPolyline(path);
+        ASSERT_EQ(path.size(), size_t{ 3 });
+        EXPECT_EQ(path.back(), QPoint(300, 400));
+    }
+
+    TEST_F(BlendTreePinnedWireTest, AltDragFromAPinBranchesAWireAndKeepsTheStub)
+    {
+        m_weight->SetPinnedWires({ BlendTreePinnedWire(0, { m_pin }) });
+
+        PressAt(QPoint(300, 400), Qt::AltModifier);
+        ASSERT_TRUE(m_nodeGraph->GetIsCreatingConnection());
+        EXPECT_EQ(m_nodeGraph->GetCreateConnectionNode(), m_weightGraphNode);
+        EXPECT_EQ(m_nodeGraph->GetCreateConnectionWaypoints(), AZStd::vector<AZ::Vector2>{ m_pin });
+
+        // Drop it on BlendB's weight input, which replaces BlendB's direct wire.
+        m_blendGraphWidget->OnCreateConnection(0, m_weightGraphNode, false,
+            BlendTreeBlend2Node::INPUTPORT_WEIGHT, m_nodeGraph->FindGraphNode(m_blendB), true, m_nodeGraph->GetCreateConnectionStartOffset(), QPoint());
+        m_nodeGraph->StopCreateConnection();
+
+        const BlendTreeConnection* branch = m_blendB->FindConnection(m_weight, 0, BlendTreeBlend2Node::INPUTPORT_WEIGHT);
+        ASSERT_NE(branch, nullptr);
+        EXPECT_EQ(branch->GetWaypoints(), AZStd::vector<AZ::Vector2>{ m_pin });
+        ASSERT_EQ(m_weight->GetPinnedWires().size(), size_t{ 1 });
+
+        // The stub and the branch share the pin, so moving it from the stub moves both.
+        EMStudio::PinnedWire* stub = m_nodeGraph->FindPinnedWire(m_weight, 0);
+        ASSERT_NE(stub, nullptr);
+        m_nodeGraph->StartRepositionWaypoint(stub, 0, *stub->GetWaypoints());
+        EXPECT_EQ(m_nodeGraph->GetRepositionedWaypoints().size(), size_t{ 2 });
+        m_nodeGraph->MoveRepositionedWaypoints(m_bend);
+        EXPECT_EQ(m_weight->GetPinnedWires()[0].m_waypoints, AZStd::vector<AZ::Vector2>{ m_bend });
+        EXPECT_EQ(branch->GetWaypoints(), AZStd::vector<AZ::Vector2>{ m_bend });
+        m_nodeGraph->CancelRepositionWaypoint();
+        EXPECT_EQ(branch->GetWaypoints(), AZStd::vector<AZ::Vector2>{ m_pin });
+    }
+
+    TEST_F(BlendTreePinnedWireTest, PlainDragMovesThePinInOneUndoStep)
+    {
+        m_weight->SetPinnedWires({ BlendTreePinnedWire(0, { m_pin }) });
+
+        PressAt(QPoint(300, 400), Qt::NoModifier);
+        ASSERT_TRUE(m_nodeGraph->GetIsRepositioningWaypoint());
+        EXPECT_EQ(m_nodeGraph->GetRepositionedWaypointConnection()->GetType(), static_cast<uint32>(EMStudio::PinnedWire::TYPE_ID));
+        m_nodeGraph->MoveRepositionedWaypoints(m_bend);
+
+        const AZStd::vector<EMStudio::RepositionedWaypoint> drags = m_nodeGraph->GetRepositionedWaypoints();
+        m_nodeGraph->StopRepositionWaypoint();
+        m_blendGraphWidget->CommitWaypoints(drags);
+        EXPECT_EQ(m_weight->GetPinnedWires()[0].m_waypoints, AZStd::vector<AZ::Vector2>{ m_bend });
+
+        AZStd::string result;
+        ASSERT_TRUE(CommandSystem::GetCommandManager()->Undo(result)) << result.c_str();
+        EXPECT_EQ(m_weight->GetPinnedWires()[0].m_waypoints, AZStd::vector<AZ::Vector2>{ m_pin });
+    }
+
+    TEST_F(BlendTreePinnedWireTest, MenuRemovesWaypointsAndThePinnedWireButNotItsBranches)
+    {
+        m_weight->SetPinnedWires({ BlendTreePinnedWire(0, { m_bend, m_pin }) });
+        CommandSystem::AdjustConnectionWaypoints(m_blendA, m_connectionA, { m_bend, m_pin });
+
+        {
+            QMenu menu;
+            m_blendGraphWidget->AddPinnedWireMenuEntries(menu, m_nodeGraph->FindPinnedWire(m_weight, 0), 0);
+            EXPECT_NE(FindBlendTreeMenuAction(menu, "Remove pinned wire"), nullptr);
+            QAction* removeWaypoint = FindBlendTreeMenuAction(menu, "Remove waypoint");
+            ASSERT_NE(removeWaypoint, nullptr);
+
+            // The bend is shared with the branch, so it goes from both.
+            removeWaypoint->trigger();
+            EXPECT_EQ(m_weight->GetPinnedWires()[0].m_waypoints, AZStd::vector<AZ::Vector2>{ m_pin });
+            EXPECT_EQ(m_connectionA->GetWaypoints(), AZStd::vector<AZ::Vector2>{ m_pin });
+        }
+
+        {
+            // The pin itself is only removed with the whole pinned wire.
+            QMenu menu;
+            m_blendGraphWidget->AddPinnedWireMenuEntries(menu, m_nodeGraph->FindPinnedWire(m_weight, 0), 0);
+            EXPECT_EQ(FindBlendTreeMenuAction(menu, "Remove waypoint"), nullptr);
+            QAction* removePinnedWire = FindBlendTreeMenuAction(menu, "Remove pinned wire");
+            ASSERT_NE(removePinnedWire, nullptr);
+
+            removePinnedWire->trigger();
+            EXPECT_TRUE(m_weight->GetPinnedWires().empty());
+            EXPECT_EQ(m_connectionA->GetWaypoints(), AZStd::vector<AZ::Vector2>{ m_pin });
+        }
+
+        AZStd::string result;
+        ASSERT_TRUE(CommandSystem::GetCommandManager()->Undo(result)) << result.c_str();
+        EXPECT_EQ(m_weight->GetPinnedWires().size(), size_t{ 1 });
+    }
 } // namespace EMotionFX

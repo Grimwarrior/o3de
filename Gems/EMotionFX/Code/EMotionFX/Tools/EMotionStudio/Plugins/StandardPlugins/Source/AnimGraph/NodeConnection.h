@@ -19,6 +19,8 @@
 namespace EMotionFX
 {
     class AnimGraphInstance;
+    class AnimGraphNode;
+    class BlendTreePinnedWire;
 }
 
 namespace EMStudio
@@ -160,5 +162,42 @@ namespace EMStudio
 
         // Reused across frames so the render and hit-test paths stay free of per-frame allocations.
         mutable AZStd::vector<QPoint> m_pathScratch;
+    };
+
+    // A wire that leaves an output and ends at a pin, with nothing plugged into its other side (see
+    // EMotionFX::BlendTreePinnedWire). Its waypoints are the bend points, the last one being the pin. It is drawn and
+    // edited like a connection's waypoints, but it is not a model item, so it is never selected or deleted as one.
+    class PinnedWire
+        : public NodeConnection
+    {
+        MCORE_MEMORYOBJECTCATEGORY(PinnedWire, EMFX_DEFAULT_ALIGNMENT, MEMCATEGORY_STANDARDPLUGINS_ANIMGRAPH);
+
+    public:
+        enum
+        {
+            TYPE_ID = 0x00000003
+        };
+
+        PinnedWire(NodeGraph* parentGraph, GraphNode* sourceNode, size_t wireIndex);
+
+        uint32 GetType() const override { return TYPE_ID; }
+
+        // Which of the source node's pinned wires this is.
+        size_t GetWireIndex() const { return m_wireIndex; }
+        EMotionFX::AnimGraphNode* GetAnimGraphNode() const;
+        const EMotionFX::BlendTreePinnedWire* GetPinnedWire() const;
+
+        const AZStd::vector<AZ::Vector2>* GetWaypoints() const override;
+        void SetWaypoints(const AZStd::vector<AZ::Vector2>& waypoints) override;
+        void CalcPolyline(AZStd::vector<QPoint>& outPoints) const override;
+
+        void Update(const QRect& visibleRect, const QPoint& mousePos) override;
+        void Render(const QItemSelectionModel& selectionModel, QPainter& painter, QPen* pen, QBrush* brush, int32 stepSize,
+            const QRect& visibleRect, float opacity, bool alwaysColor) override;
+
+        static constexpr int s_pinRadius = 5;
+
+    private:
+        size_t m_wireIndex = 0;
     };
 }   // namespace EMStudio

@@ -924,7 +924,8 @@ namespace EMStudio
                     GraphNode* branchSourceNode = waypointConnection->GetSourceNode();
                     if (m_altPressed
                         && actionFilter.m_createConnections
-                        && waypointConnection->GetType() == NodeConnection::TYPE_ID
+                        && (waypointConnection->GetType() == NodeConnection::TYPE_ID
+                            || waypointConnection->GetType() == PinnedWire::TYPE_ID)
                         && branchSourceNode)
                     {
                         const AZStd::vector<AZ::Vector2>& waypoints = *waypointConnection->GetWaypoints();
@@ -1182,6 +1183,12 @@ namespace EMStudio
                                 m_activeGraph->GetCreateConnectionEndOffset());
                         }
                     }
+                }
+                else if (m_altPressed && actionFilter.m_createConnections && !m_activeGraph->GetCreateConnectionIsInputPort())
+                {
+                    // Alt-dropping a new wire on empty space leaves it ending at a pin, to branch more wires off later.
+                    OnCreatePinnedWire(m_activeGraph->GetCreateConnectionPortNr(), m_activeGraph->GetCreateConnectionNode(),
+                        SnapLocalToGrid(globalPos));
                 }
 
                 m_activeGraph->StopCreateConnection();
@@ -1740,6 +1747,13 @@ namespace EMStudio
     void NodeGraphWidget::CommitWaypoints(const AZStd::vector<RepositionedWaypoint>& drags)
     {
         AZ_UNUSED(drags);
+    }
+
+    void NodeGraphWidget::OnCreatePinnedWire(AZ::u16 sourcePortNr, GraphNode* sourceNode, const QPoint& pinPosition)
+    {
+        AZ_UNUSED(sourcePortNr);
+        AZ_UNUSED(sourceNode);
+        AZ_UNUSED(pinPosition);
     }
 
     void NodeGraphWidget::ReplaceTransition(NodeConnection* connection, QPoint oldStartOffset, QPoint oldEndOffset,
