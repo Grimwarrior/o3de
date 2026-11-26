@@ -893,18 +893,26 @@ namespace EMStudio
 #endif
         QPen connectionsPen;
         QBrush connectionsBrush;
+
+        // Wires that end at a pin go under the connections: a wire branched off one follows the same curve, and the
+        // connection, which can be selected or show that it is active, is the one to see.
+        SyncPinnedWires();
+        for (const AZStd::unique_ptr<PinnedWire>& pinnedWire : m_pinnedWires)
+        {
+            pinnedWire->Update(visibleRect, mousePos);
+            pinnedWire->Render(selectionModel, painter, &connectionsPen, &connectionsBrush, stepSize, scaledVisibleRect, 1.0f, false);
+        }
+
         for (const GraphNodeByModelIndex::value_type& indexAndGraphNode : m_graphNodeByModelIndex)
         {
             GraphNode* graphNode = indexAndGraphNode.second.get();
             graphNode->RenderConnections(selectionModel, painter, &connectionsPen, &connectionsBrush, scaledVisibleRect, stepSize);
         }
 
-        // Wires that end at a pin, drawn over the connections so their pins stay visible.
-        SyncPinnedWires();
+        // The pins go on top, so they stay visible and grabbable where wires branch off them.
         for (const AZStd::unique_ptr<PinnedWire>& pinnedWire : m_pinnedWires)
         {
-            pinnedWire->Update(visibleRect, mousePos);
-            pinnedWire->Render(selectionModel, painter, &connectionsPen, &connectionsBrush, stepSize, scaledVisibleRect, 1.0f, false);
+            pinnedWire->RenderPin(painter, &connectionsPen, &connectionsBrush);
         }
 #ifdef GRAPH_PERFORMANCE_INFO
         MCore::LogInfo("   Connections: %.2f ms", connectionsTimer.GetTime() * 1000);

@@ -531,6 +531,29 @@ namespace EMotionFX
         EXPECT_EQ(branch->GetWaypoints(), AZStd::vector<AZ::Vector2>{ m_pin });
     }
 
+    TEST_F(BlendTreePinnedWireTest, BranchFollowsThePinnedWireCurveExactly)
+    {
+        // A connection bent through the pin, as a branch off the pinned wire is.
+        m_weight->SetPinnedWires({ BlendTreePinnedWire(0, { m_pin }) });
+        CommandSystem::AdjustConnectionWaypoints(m_blendA, m_connectionA, { m_pin });
+
+        EMStudio::PinnedWire* stub = m_nodeGraph->FindPinnedWire(m_weight, 0);
+        ASSERT_NE(stub, nullptr);
+        stub->UpdatePainterPath();
+        m_nodeConnectionA->UpdatePainterPath();
+        const QPainterPath& stubPath = stub->GetPainterPath();
+        const QPainterPath& branchPath = m_nodeConnectionA->GetPainterPath();
+
+        // The stub is the branch's path up to the pin: move, step off the port, and one curve that ends exactly on the pin.
+        ASSERT_EQ(stubPath.elementCount(), 5);
+        ASSERT_GT(branchPath.elementCount(), stubPath.elementCount());
+        for (int i = 0; i < stubPath.elementCount(); ++i)
+        {
+            EXPECT_EQ(QPointF(stubPath.elementAt(i)), QPointF(branchPath.elementAt(i))) << "path element " << i;
+        }
+        EXPECT_EQ(stubPath.currentPosition(), QPointF(300.0, 400.0));
+    }
+
     TEST_F(BlendTreePinnedWireTest, PlainDragMovesThePinInOneUndoStep)
     {
         m_weight->SetPinnedWires({ BlendTreePinnedWire(0, { m_pin }) });

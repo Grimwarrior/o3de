@@ -75,12 +75,14 @@ namespace EMStudio
         m_painterPath = QPainterPath();
         m_painterPath.moveTo(points.front());
         const size_t lastIndex = points.size() - 1;
+        const bool endsAtPort = GetEndsAtPort();
         for (size_t i = 1; i <= lastIndex; ++i)
         {
             const QPoint from = points[i - 1];
             const QPoint to = points[i];
+            const bool intoPort = i == lastIndex && endsAtPort;
             const int fromX = i == 1 ? from.x() + 3 : from.x();
-            const int toX = i == lastIndex ? to.x() - 3 : to.x();
+            const int toX = intoPort ? to.x() - 3 : to.x();
             if (i == 1)
             {
                 m_painterPath.lineTo(fromX, from.y());
@@ -88,7 +90,7 @@ namespace EMStudio
 
             const float width = aznumeric_cast<float>(abs(toX - fromX));
             m_painterPath.cubicTo(from.x() + (width / 2), from.y(), to.x() - (width / 2), to.y(), toX, to.y());
-            if (i == lastIndex)
+            if (intoPort)
             {
                 m_painterPath.lineTo(to);
             }
@@ -682,10 +684,10 @@ namespace EMStudio
         m_isHighlighted = false;
         m_isConnectedHighlighted = false;
 
-        // There is no target port, so the bounds are the output and every bend point, the pin's free-output ring included.
+        // There is no target port, so the bounds are the output and every bend point, the pin included.
         AZStd::vector<QPoint>& points = m_pathScratch;
         CalcPolyline(points);
-        const int margin = s_pinRadius * 4;
+        const int margin = s_pinRadius * 2;
         QRect rect(points.front(), QSize(1, 1));
         for (const QPoint& point : points)
         {
@@ -718,23 +720,33 @@ namespace EMStudio
         painter.drawPath(m_painterPath);
 
         RenderWaypoints(painter, *brush, *pen, color);
+        painter.setBrush(Qt::NoBrush);
 
-        // The pin is a bigger dot, with an empty ring beside it like a free output: more wires can be dragged out of it.
+        painter.setOpacity(1.0f);
+        pen->setWidth(1);
+    }
+
+    void PinnedWire::RenderPin(QPainter& painter, QPen* pen, QBrush* brush)
+    {
+        const AZStd::vector<AZ::Vector2>* waypoints = GetWaypoints();
+        if (!m_isVisible || !waypoints || waypoints->empty() || !m_sourceNode || m_sourcePortNr >= m_sourceNode->GetNumOutputPorts())
+        {
+            return;
+        }
+
+        // The pin is a bigger dot than a bend point: more wires can be dragged out of it.
+        const QColor color = m_sourceNode->GetOutputPort(m_sourcePortNr)->GetColor();
         const AZ::Vector2& pinPosition = waypoints->back();
-        const QPointF pin(pinPosition.GetX(), pinPosition.GetY());
+        pen->setStyle(Qt::SolidLine);
+        pen->setWidthF(1.5f);
         pen->setColor(color.lighter(160));
         painter.setPen(*pen);
         brush->setStyle(Qt::SolidPattern);
         brush->setColor(color);
         painter.setBrush(*brush);
-        painter.drawEllipse(pin, s_pinRadius, s_pinRadius);
+        painter.drawEllipse(QPointF(pinPosition.GetX(), pinPosition.GetY()), s_pinRadius, s_pinRadius);
 
-        pen->setColor(color);
-        painter.setPen(*pen);
         painter.setBrush(Qt::NoBrush);
-        painter.drawEllipse(pin + QPointF(s_pinRadius * 3, 0), s_pinRadius - 1, s_pinRadius - 1);
-
-        painter.setOpacity(1.0f);
         pen->setWidth(1);
     }
 }   // namespace EMotionFX
