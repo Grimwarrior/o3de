@@ -311,8 +311,11 @@ namespace EMStudio
         //QPainterPath testPath;
         //testPath.addRect( rect );
 
+        // Test the drawn line, not the path's area: a wire bent at waypoints encloses a large area that covers its neighbours.
         UpdatePainterPath();
-        return m_painterPath.intersects(rect);
+        QPainterPathStroker stroker;
+        stroker.setWidth(1.0);
+        return stroker.createStroke(m_painterPath).intersects(QRectF(rect));
     }
 
 

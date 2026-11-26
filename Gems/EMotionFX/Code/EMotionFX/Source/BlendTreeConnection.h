@@ -75,11 +75,8 @@ namespace EMotionFX
         AZStd::vector<AZ::Vector2> m_waypoints;
     };
 
-    /**
-     * Editor layout: a wire that leaves an output port and ends at a pin instead of an input, like a reroute with nothing
-     * plugged into its other side. Wires can be branched off its pin. The blend tree never evaluates it, so it means the
-     * same as an unconnected output.
-     */
+    // Editor layout: a wire from an output that ends at a pin, which more wires can branch from.
+    // The blend tree never evaluates it, so it means the same as an unconnected output.
     class EMFX_API BlendTreePinnedWire
     {
     public:

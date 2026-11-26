@@ -100,9 +100,8 @@ namespace ScriptCanvas::Grammar
             return slot && slot->IsInput();
         }
 
-        //! Built the way GraphData::BuildEndpointMap builds the editor map, in connection order, so connections
-        //! that share an endpoint (an execution fan-out, for one) keep the order the user made them in. A connection
-        //! through reroutes takes the place of the hop that ends the chain at a real input.
+        //! Built in connection order like GraphData::BuildEndpointMap, so fan-outs keep the order the user made them in.
+        //! A connection through reroutes takes the place of the hop that ends the chain at a real input.
         EndpointMap MakeRerouteFreeEndpointMap(const NodesById& nodes, const GraphData& graphData)
         {
             EndpointMap rerouteFree;

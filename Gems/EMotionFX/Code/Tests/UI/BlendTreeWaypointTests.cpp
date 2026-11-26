@@ -128,6 +128,22 @@ namespace EMotionFX
         const AZStd::vector<AZ::Vector2> m_dragged{ AZ::Vector2(250.0f, 150.0f) };
     };
 
+    TEST_F(BlendTreeWaypointTest, BentWireIsOnlyHitNearItsLine)
+    {
+        // Bent down into a U, the wire's path encloses a large area between its line and its two ends.
+        CommandSystem::AdjustConnectionWaypoints(m_blendA, m_connectionA, { AZ::Vector2(200.0f, 300.0f), AZ::Vector2(300.0f, 300.0f) });
+        const QRect everywhere(-100000, -100000, 200000, 200000);
+        m_nodeGraph->FindGraphNode(m_graph->RecursiveFindNodeByName("Weight"))->Update(everywhere, QPoint());
+        m_nodeGraph->FindGraphNode(m_blendA)->Update(everywhere, QPoint());
+        m_nodeConnectionA->Update(everywhere, QPoint());
+        m_nodeConnectionA->UpdatePainterPath();
+        ASSERT_TRUE(m_nodeConnectionA->GetPainterPath().contains(QPointF(250.0, 150.0)));
+
+        EXPECT_FALSE(m_nodeConnectionA->CheckIfIsCloseTo(QPoint(250, 150)));
+        EXPECT_FALSE(m_nodeConnectionA->Intersects(QRect(240, 140, 20, 20)));
+        EXPECT_TRUE(m_nodeConnectionA->CheckIfIsCloseTo(QPoint(250, 300)));
+    }
+
     TEST_F(BlendTreeWaypointTest, ConnectionReadsItsWaypointsAndRoutesThroughThem)
     {
         CommandSystem::AdjustConnectionWaypoints(m_blendA, m_connectionA, m_original);

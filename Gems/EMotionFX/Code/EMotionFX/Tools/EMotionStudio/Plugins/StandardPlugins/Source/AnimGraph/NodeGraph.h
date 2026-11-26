@@ -108,9 +108,8 @@ namespace EMStudio
         void StopRepositionWaypoint();
         void CancelRepositionWaypoint();
 
-        // Blend tree wires leaving the same output through a waypoint at the same spot share it as one pin: it moves and
-        // goes away for all of them together. Adds the given waypoint first, then the ones on other wires. A transition
-        // waypoint is never shared.
+        // Collects the given waypoint, then the ones at the same spot on other blend tree wires from the same output.
+        // Together they are one pin that moves and goes away as one. Transition waypoints are never shared.
         void FindSharedWaypoints(NodeConnection* connection, size_t waypointIndex, AZStd::vector<AZStd::pair<NodeConnection*, size_t>>& outWaypoints);
 
         // The wires of this graph that end at a pin (see PinnedWire), brought in line with the nodes' data first.

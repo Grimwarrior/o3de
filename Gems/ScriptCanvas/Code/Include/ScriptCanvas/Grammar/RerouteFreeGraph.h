@@ -16,17 +16,12 @@ namespace ScriptCanvas
 
     namespace Grammar
     {
-        //! Builds the endpoint map of a graph with every translation-transparent node (a reroute) spliced out.
-        //! A chain of reroutes becomes direct connections between the real nodes at its ends, and a chain that
-        //! does not reach a real node leaves the real endpoint it touches unconnected.
-        //! A disabled reroute ends its chain, like a disabled node on a direct connection.
+        //! Builds the graph's endpoint map with every reroute spliced out: a chain becomes direct connections, and a
+        //! chain that reaches no real node, or ends at a disabled reroute, leaves its real endpoint unconnected.
         AZStd::unordered_multimap<Endpoint, Endpoint> MakeRerouteFreeEndpointMap(const GraphData& graphData);
 
-        //! While alive, the graph is the reroute-free graph the parser and translator work on: its node list has
-        //! no reroutes and every connection query answers from MakeRerouteFreeEndpointMap.
-        //! Only the node list and the endpoint lookup table change (the connection entities and the nodes
-        //! themselves are untouched), and both are restored when this goes out of scope.
-        //! A graph without reroutes is not touched at all.
+        //! While alive, the parser and translator see the graph without reroutes: they leave the node list, and
+        //! connection queries answer from MakeRerouteFreeEndpointMap. Both are restored on destruction.
         class ScopedRerouteFreeGraph
         {
         public:

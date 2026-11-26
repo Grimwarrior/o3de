@@ -168,9 +168,8 @@ namespace EMStudio
         mutable AZStd::vector<QPoint> m_pathScratch;
     };
 
-    // A wire that leaves an output and ends at a pin, with nothing plugged into its other side (see
-    // EMotionFX::BlendTreePinnedWire). Its waypoints are the bend points, the last one being the pin. It is drawn and
-    // edited like a connection's waypoints, but it is not a model item, so it is never selected or deleted as one.
+    // Draws and edits a BlendTreePinnedWire: a wire from an output whose last waypoint is its pin.
+    // It is not a model item, so it is never selected or deleted like a connection.
     class PinnedWire
         : public NodeConnection
     {

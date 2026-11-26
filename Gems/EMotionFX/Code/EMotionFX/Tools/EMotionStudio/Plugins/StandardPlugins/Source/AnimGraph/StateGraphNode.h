@@ -78,9 +78,8 @@ namespace EMStudio
 
         static void RenderInterruptedTransitions(QPainter& painter, EMStudio::AnimGraphModel& animGraphModel, EMStudio::NodeGraph& nodeGraph);
 
-        // Lays the condition and action shapes out in a row centred on the path. The row follows the path round its
-        // waypoints and leaves a gap at each one, so the waypoint handle stays visible and grabbable.
-        // Returns false, with no centres, when the path is too short to hold them all.
+        // Lays the condition and action shapes along the path, round its waypoints, leaving a gap at each handle.
+        // Returns false when the path is too short to hold them all.
         static bool LayOutConditionShapes(const QPoint* points, size_t pointCount, size_t shapeCount, AZStd::vector<AZ::Vector2>& outCenters);
 
         static constexpr float s_conditionShapeRadius = 3.0f;
