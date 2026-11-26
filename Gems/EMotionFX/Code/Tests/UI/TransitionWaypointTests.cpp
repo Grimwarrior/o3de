@@ -17,6 +17,7 @@
 #include <QApplication>
 #include <QFocusEvent>
 #include <QImage>
+#include <QMenu>
 #include <QPainter>
 
 namespace EMotionFX
@@ -69,6 +70,41 @@ namespace EMotionFX
         EMStudio::StateConnection* m_connection = nullptr;
         const AZStd::vector<AZ::Vector2> original{AZ::Vector2(100.0f, 100.0f)};
     };
+
+    TEST_F(WaypointDragTest, SeveralTransitionsEachGetAWaypoint)
+    {
+        AZStd::string result;
+        ASSERT_TRUE(CommandSystem::GetCommandManager()->ExecuteCommand(AZStd::string::format(
+            "AnimGraphCreateConnection -animGraphID %u -sourceNode Second -targetNode First -sourcePort 0 -targetPort 0 -transitionType %s",
+            m_graph->GetID(), azrtti_typeid<AnimGraphStateTransition>().ToString<AZStd::string>().c_str()), result)) << result.c_str();
+        AnimGraphStateTransition* back = m_graph->RecursiveFindTransitionById(AnimGraphConnectionId::CreateFromString(result));
+        ASSERT_NE(back, nullptr);
+        EMStudio::StateConnection* backConnection =
+            m_nodeGraph->FindStateConnection(m_animGraphPlugin->GetAnimGraphModel().FindFirstModelIndex(back));
+        ASSERT_NE(backConnection, nullptr);
+
+        QMenu menu;
+        m_blendGraphWidget->AddWaypointMenuEntries(menu, { m_connection, backConnection }, QPoint(0, 0));
+        QAction* eachAction = nullptr;
+        for (QAction* action : menu.actions())
+        {
+            EXPECT_NE(action->text(), QString("Add shared waypoint"));
+            if (action->text() == QString("Add waypoint to each"))
+            {
+                eachAction = action;
+            }
+        }
+        ASSERT_NE(eachAction, nullptr);
+
+        eachAction->trigger();
+        EXPECT_EQ(m_transition->GetWaypoints().size(), original.size() + 1);
+        EXPECT_EQ(back->GetWaypoints().size(), size_t{ 1 });
+
+        // One undo takes both back.
+        ASSERT_TRUE(CommandSystem::GetCommandManager()->Undo(result)) << result.c_str();
+        EXPECT_EQ(m_transition->GetWaypoints(), original);
+        EXPECT_TRUE(back->GetWaypoints().empty());
+    }
 
     TEST_F(WaypointDragTest, CancelWaypointDragRestoresOriginal)
     {

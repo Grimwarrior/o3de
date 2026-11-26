@@ -136,6 +136,9 @@ namespace EMStudio
         bool CanRemoveWaypointFromSelectedConnections();
         void RemoveWaypointFromSelectedConnections();
 
+        // Adds the waypoint entries for the given connections (the selection) to a context menu, at the clicked position.
+        void AddWaypointMenuEntries(QMenu& menu, const AZStd::vector<NodeConnection*>& connections, const QPoint& globalPos);
+
     protected:
         void dropEvent(QDropEvent* event) override;
         void dragEnterEvent(QDragEnterEvent* event) override;
@@ -181,9 +184,10 @@ namespace EMStudio
         void AddInsertWaypointCommand(NodeConnection* connection, const QPoint& position, MCore::CommandGroup& commandGroup);
         void ExecuteWaypointCommands(MCore::CommandGroup& commandGroup);
         void InsertWaypoint(const AZStd::vector<NodeConnection*>& connections, const QPoint& position);
+        // Gives each connection its own waypoint halfway along its path, in one undo step.
+        void InsertWaypointsAtMidpoints(const AZStd::vector<NodeConnection*>& connections);
         void RemoveWaypoint(NodeConnection* connection, size_t waypointIndex);
         void RemoveAllWaypoints(NodeConnection* connection);
-        void AddWaypointMenuEntries(QMenu& menu, const AZStd::vector<NodeConnection*>& connections, const QPoint& globalPos);
         bool LeaveOneOutput(const AZStd::vector<NodeConnection*>& connections) const;
 
         void AssignNodesToGroup(

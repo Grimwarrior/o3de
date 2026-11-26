@@ -1811,19 +1811,25 @@ namespace EMStudio
             return;
         }
 
-        // Several wires leaving one output, bent through one point, read as a single wire that splits there.
         if (connections.size() > 1)
         {
-            if (!LeaveOneOutput(connections))
+            // Several wires leaving one output, bent through one point, read as a single wire that splits there.
+            if (LeaveOneOutput(connections))
             {
-                return;
+                QAction* addSharedWaypointAction = menu.addAction(tr("Add shared waypoint"));
+                connect(addSharedWaypointAction, &QAction::triggered, this,
+                    [this, connections, globalPos]()
+                    {
+                        InsertWaypoint(connections, SnapLocalToGrid(globalPos));
+                    });
             }
 
-            QAction* addWaypointAction = menu.addAction(tr("Add shared waypoint"));
-            connect(addWaypointAction, &QAction::triggered, this,
-                [this, connections, globalPos]()
+            // Any wires, transitions included, can each get a waypoint of their own halfway along.
+            QAction* addWaypointsAction = menu.addAction(tr("Add waypoint to each"));
+            connect(addWaypointsAction, &QAction::triggered, this,
+                [this, connections]()
                 {
-                    InsertWaypoint(connections, SnapLocalToGrid(globalPos));
+                    InsertWaypointsAtMidpoints(connections);
                 });
             return;
         }
@@ -1907,6 +1913,11 @@ namespace EMStudio
             return;
         }
 
+        InsertWaypointsAtMidpoints(connections);
+    }
+
+    void BlendGraphWidget::InsertWaypointsAtMidpoints(const AZStd::vector<NodeConnection*>& connections)
+    {
         MCore::CommandGroup commandGroup(connections.size() == 1 ? "Add waypoint" : "Add waypoints");
         commandGroup.SetContinueAfterError(false);
         commandGroup.SetReturnFalseAfterError(true);

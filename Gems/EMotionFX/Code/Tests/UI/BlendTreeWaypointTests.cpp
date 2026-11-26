@@ -20,10 +20,23 @@
 #include <EMotionStudio/Plugins/StandardPlugins/Source/AnimGraph/NodeGraph.h>
 #include <EMotionStudio/Plugins/StandardPlugins/Source/AnimGraph/GraphNode.h>
 #include <QApplication>
+#include <QMenu>
 #include <QMouseEvent>
 
 namespace EMotionFX
 {
+    static QAction* FindBlendTreeMenuAction(const QMenu& menu, const char* text)
+    {
+        for (QAction* action : menu.actions())
+        {
+            if (action->text() == QString(text))
+            {
+                return action;
+            }
+        }
+        return nullptr;
+    }
+
     // In a blend tree a reroute is a waypoint on the connection: the editor bends the wire, the blend tree is unchanged.
     class BlendTreeWaypointTest : public AnimGraphUIFixture
     {
@@ -361,5 +374,59 @@ namespace EMotionFX
         EXPECT_EQ(branch->GetWaypoints(), m_dragged);
         m_nodeGraph->CancelRepositionWaypoint();
         EXPECT_EQ(branch->GetWaypoints(), m_original);
+    }
+
+    TEST_F(BlendTreeWaypointTest, MenuOffersSharedAndOwnWaypointsForWiresFromOneOutput)
+    {
+        QMenu menu;
+        m_blendGraphWidget->AddWaypointMenuEntries(menu, { m_nodeConnectionA, m_nodeConnectionB }, QPoint(200, 100));
+
+        EXPECT_NE(FindBlendTreeMenuAction(menu, "Add shared waypoint"), nullptr);
+        QAction* eachAction = FindBlendTreeMenuAction(menu, "Add waypoint to each");
+        ASSERT_NE(eachAction, nullptr);
+
+        eachAction->trigger();
+        EXPECT_EQ(m_connectionA->GetWaypoints().size(), size_t{ 1 });
+        EXPECT_EQ(m_connectionB->GetWaypoints().size(), size_t{ 1 });
+    }
+
+    TEST_F(BlendTreeWaypointTest, WiresFromDifferentOutputsEachGetTheirOwnWaypoint)
+    {
+        // Feed BlendB from a second constant, so the two selected wires leave different outputs.
+        AZStd::string result;
+        auto* manager = CommandSystem::GetCommandManager();
+        ASSERT_TRUE(manager->ExecuteCommand(AZStd::string::format(
+            "AnimGraphCreateNode -animGraphID %u -type %s -parentName Tree -name OtherWeight -xPos 0 -yPos 300",
+            m_graph->GetID(), azrtti_typeid<BlendTreeFloatConstantNode>().ToString<AZStd::string>().c_str()), result)) << result.c_str();
+        ASSERT_TRUE(manager->ExecuteCommand(AZStd::string::format(
+            "AnimGraphRemoveConnection -animGraphID %u -targetNode BlendB -targetPort %d -sourceNode Weight -sourcePort 0",
+            m_graph->GetID(), BlendTreeBlend2Node::INPUTPORT_WEIGHT), result)) << result.c_str();
+        ASSERT_TRUE(manager->ExecuteCommand(AZStd::string::format(
+            "AnimGraphCreateConnection -animGraphID %u -sourceNode OtherWeight -targetNode BlendB -sourcePort 0 -targetPort %d",
+            m_graph->GetID(), BlendTreeBlend2Node::INPUTPORT_WEIGHT), result)) << result.c_str();
+
+        BlendTreeConnection* otherConnection = m_blendB->FindConnection(
+            m_graph->RecursiveFindNodeByName("OtherWeight"), 0, BlendTreeBlend2Node::INPUTPORT_WEIGHT);
+        ASSERT_NE(otherConnection, nullptr);
+        EMStudio::NodeConnection* otherNodeConnection = FindNodeConnection(otherConnection);
+        ASSERT_NE(otherNodeConnection, nullptr);
+
+        QMenu menu;
+        m_blendGraphWidget->AddWaypointMenuEntries(menu, { m_nodeConnectionA, otherNodeConnection }, QPoint(200, 100));
+        EXPECT_EQ(FindBlendTreeMenuAction(menu, "Add shared waypoint"), nullptr);
+        QAction* eachAction = FindBlendTreeMenuAction(menu, "Add waypoint to each");
+        ASSERT_NE(eachAction, nullptr);
+
+        eachAction->trigger();
+        ASSERT_EQ(m_connectionA->GetWaypoints().size(), size_t{ 1 });
+        ASSERT_EQ(otherConnection->GetWaypoints().size(), size_t{ 1 });
+        EXPECT_NE(m_connectionA->GetWaypoints(), otherConnection->GetWaypoints());
+
+        // The shortcut does the same.
+        Select({ m_nodeConnectionA, otherNodeConnection });
+        ASSERT_TRUE(m_blendGraphWidget->CanInsertWaypointOnSelectedConnections());
+        m_blendGraphWidget->InsertWaypointOnSelectedConnections();
+        EXPECT_EQ(m_connectionA->GetWaypoints().size(), size_t{ 2 });
+        EXPECT_EQ(otherConnection->GetWaypoints().size(), size_t{ 2 });
     }
 } // namespace EMotionFX
