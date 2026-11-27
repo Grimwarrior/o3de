@@ -29,16 +29,19 @@ function MaterialTypeSetup(context)
     buildForwardShader = opacityMode == "Dynamic" or opacityMode == "Opaque" or opacityMode == "Cutout"
     buildBlendedShader = opacityMode == "Dynamic" or opacityMode == "Blended"
     buildTintedTransparentShader = opacityMode == "Dynamic" or opacityMode == "TintedTransparent"
-    buildVertexShaders = opacityMode == "Dynamic" or context:GetBuildSetting("positionOffset", "Disconnected") == "Connected"
 
-    if (buildVertexShaders) then
+    -- The forward shader only lights what the depth prepass has drawn, and the shadow catcher needs the shadowmap shader, so
+    -- every forward build needs both, whether or not the graph moves vertices. Base and Skin only ever build a forward shader.
+    buildDepthAndShadowShaders = buildForwardShader or (lightingModel ~= "Standard" and lightingModel ~= "Enhanced")
+
+    if (buildDepthAndShadowShaders) then
         context:IncludeShader("DepthPass")
         context:IncludeShader("ShadowmapPass")
     end
 
     -- Base and Skin have no transparent shader in this pipeline, so a "Blended" declaration would leave nothing that draws.
     if (lightingModel == "Base") then
-        if (buildBlendedShader or buildTintedTransparentShader) then
+        if (opacityMode == "Blended" or opacityMode == "TintedTransparent") then
             Warning('The Base lighting model has no transparent shader. Building its forward shader instead.')
         end
         context:IncludeShader("ForwardPass_BaseLighting")
@@ -72,7 +75,7 @@ function MaterialTypeSetup(context)
     end
 
     if (lightingModel == "Skin") then
-        if (buildBlendedShader or buildTintedTransparentShader) then
+        if (opacityMode == "Blended" or opacityMode == "TintedTransparent") then
             Warning('The Skin lighting model has no transparent shader. Building its forward shader instead.')
         end
         context:IncludeShader("ForwardPass_SkinLighting")
