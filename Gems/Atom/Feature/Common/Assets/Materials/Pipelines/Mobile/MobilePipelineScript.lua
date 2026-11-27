@@ -24,15 +24,22 @@ function MaterialTypeSetup(context)
 
     buildOpaqueShader = opacityMode == "Dynamic" or opacityMode == "Opaque"
     buildCutoutShaders = opacityMode == "Dynamic" or opacityMode == "Cutout"
-    buildBlendedShader = opacityMode == "Dynamic" or opacityMode == "Blended"
-    buildTintedTransparentShader = opacityMode == "Dynamic" or opacityMode == "TintedTransparent"
-    buildVertexShaders = opacityMode == "Dynamic" or context:GetBuildSetting("positionOffset", "Disconnected") == "Connected"
+    buildBlendedShaders = opacityMode == "Dynamic" or opacityMode == "Blended"
+    buildTintedTransparentShaders = opacityMode == "Dynamic" or opacityMode == "TintedTransparent"
 
-    if(buildVertexShaders) then
+    -- Only the shadowmap shader casts a shadow, so an opaque surface needs it whether or not it moves its vertices. Base and
+    -- Skin build nothing but their forward shader, so they always need it. This pipeline has no depth prepass shader.
+    buildShadowShader = buildOpaqueShader or (lightingModel ~= "Standard" and lightingModel ~= "Enhanced")
+
+    if(buildShadowShader) then
         context:IncludeShader("ShadowmapPass")
     end
 
+    -- Base has no transparent shader here, so a "Blended" declaration is reported and ignored.
     if(lightingModel == "Base") then
+        if(opacityMode == "Blended" or opacityMode == "TintedTransparent") then
+            Warning('The Base lighting model has no transparent shader. Building its forward shader instead.')
+        end
         context:IncludeShader("ForwardPass_BaseLighting")
         return true
     end
@@ -49,10 +56,10 @@ function MaterialTypeSetup(context)
             context:IncludeShader("ShadowmapPass_CustomZ")
             context:IncludeShader("ForwardPass_StandardLighting_CustomZ")
         end
-        if(buildBlendedShader) then
+        if(buildBlendedShaders) then
             context:IncludeShader("Transparent_StandardLighting")
         end
-        if(buildTintedTransparentShader) then
+        if(buildTintedTransparentShaders) then
             context:IncludeShader("TintedTransparent_StandardLighting")
         end
         return true
