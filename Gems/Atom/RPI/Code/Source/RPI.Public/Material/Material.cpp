@@ -69,6 +69,7 @@ namespace AZ
 
             // All of these members must be reset if the material can be reinitialized because of the shader reload notification bus
             m_instanceData = {};
+            m_appliedGlobalShaderOptionsVersion = 0; // The shader items below come fresh from the asset, without global options.
             m_rhiShaderResourceGroup = {};
             m_materialProperties = {};
             m_generalShaderCollection = {};
@@ -261,6 +262,13 @@ namespace AZ
 
         AZ::Outcome<uint32_t> Material::SetSystemShaderOption(const Name& shaderOptionName, RPI::ShaderOptionValue value)
         {
+            // A direct set may differ from the global value, which the next ApplyGlobalShaderOptions must then restore as before.
+            m_appliedGlobalShaderOptionsVersion = 0;
+            return SetSystemShaderOptionValue(shaderOptionName, value);
+        }
+
+        AZ::Outcome<uint32_t> Material::SetSystemShaderOptionValue(const Name& shaderOptionName, RPI::ShaderOptionValue value)
+        {
             uint32_t appliedCount = 0;
 
             if (MaterialOwnsShaderOption(shaderOptionName))
@@ -286,13 +294,27 @@ namespace AZ
 
         void Material::ApplyGlobalShaderOptions()
         {
-            // [GFX TODO][ATOM-5625] Resolve option names when global options are set, not every time they're applied.
+            // [ATOM-5625] Meshes sharing this material all call this when they rebuild their draw packets; only the first call after
+            // a global option changes does the name lookups, and the rest see the version already applied.
             ShaderSystemInterface* shaderSystem = ShaderSystemInterface::Get();
+            const uint32_t version = shaderSystem->GetGlobalShaderOptionsVersion();
+            if (version != 0 && m_appliedGlobalShaderOptionsVersion.load(AZStd::memory_order_acquire) == version)
+            {
+                return;
+            }
+
+            // Draw packets are built in parallel jobs, so one thread applies while the others wait for its result.
+            AZStd::scoped_lock lock(m_globalShaderOptionsMutex);
+            if (version != 0 && m_appliedGlobalShaderOptionsVersion.load(AZStd::memory_order_relaxed) == version)
+            {
+                return;
+            }
+
             for (auto iter : shaderSystem->GetGlobalShaderOptions())
             {
                 const Name& shaderOptionName = iter.first;
                 ShaderOptionValue value = iter.second;
-                if (!SetSystemShaderOption(shaderOptionName, value).IsSuccess())
+                if (!SetSystemShaderOptionValue(shaderOptionName, value).IsSuccess())
                 {
                     AZ_Warning(
                         "Material",
@@ -301,6 +323,9 @@ namespace AZ
                         shaderOptionName.GetCStr());
                 }
             }
+
+            // Published last, so a thread taking the early return above sees the values written.
+            m_appliedGlobalShaderOptionsVersion.store(version, AZStd::memory_order_release);
         }
 
         void Material::SetPsoHandlingOverride(MaterialPropertyPsoHandling psoHandlingOverride)

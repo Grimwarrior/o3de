@@ -8,6 +8,7 @@
 #pragma once
 
 #include <AzCore/Interface/Interface.h>
+#include <AzCore/std/parallel/atomic.h>
 #include <Atom/RHI.Reflect/Base.h>
 #include <Atom/RPI.Reflect/Asset/AssetHandler.h>
 #include <Atom/RPI.Public/Configuration.h>
@@ -41,6 +42,7 @@ namespace AZ
             void SetGlobalShaderOption(const AZ::Name& shaderOptionName, ShaderOptionValue value) override;
             ShaderOptionValue GetGlobalShaderOption(const AZ::Name& shaderOptionName) override;
             const GlobalShaderOptionMap& GetGlobalShaderOptions() const override;
+            uint32_t GetGlobalShaderOptionsVersion() const override;
             void Connect(GlobalShaderOptionUpdatedEvent::Handler& handler) override;
             void SetSupervariantName(const AZ::Name& supervariantName) override;
             const AZ::Name& GetSupervariantName() const override;
@@ -49,6 +51,9 @@ namespace AZ
         private:
             AZStd::unordered_map<Name, ShaderOptionValue> m_globalShaderOptionValues;
             GlobalShaderOptionUpdatedEvent m_globalShaderOptionUpdatedEvent;
+
+            //! Bumped on every value change; never 0, which GetGlobalShaderOptionsVersion reserves for "not tracked".
+            AZStd::atomic<uint32_t> m_globalShaderOptionsVersion{ 1 };
             ShaderVariantAsyncLoader m_shaderVariantAsyncLoader;
 
             //! The ShaderSystem supervariantName is used by the ShaderAsset to search for an additional supervariant permutation.

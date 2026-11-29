@@ -42,6 +42,13 @@ namespace AZ
             //! Returns the collection of all global shader options and their values.
             virtual const GlobalShaderOptionMap& GetGlobalShaderOptions() const = 0;
 
+            //! Changes whenever a global shader option's value changes, so a material can skip reapplying an unchanged set.
+            //! 0 means changes aren't tracked and the options must be applied every time.
+            virtual uint32_t GetGlobalShaderOptionsVersion() const
+            {
+                return 0;
+            }
+
             //! Connect a handler for GlobalShaderOptionUpdatedEvent's
             virtual void Connect(GlobalShaderOptionUpdatedEvent::Handler& handler) = 0;
 

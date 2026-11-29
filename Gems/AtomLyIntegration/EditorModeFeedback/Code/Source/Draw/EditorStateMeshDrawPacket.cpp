@@ -273,18 +273,8 @@ namespace AZ::Render
             return true;
         };
 
-        // [GFX TODO][ATOM-5625] This really needs to be optimized to put the burden on setting global shader options, not applying global shader options.
-        // For example, make the shader system collect a map of all shaders and ShaderVaraintIds, and look up the shader option names at set-time.
-        RPI::ShaderSystemInterface* shaderSystem = RPI::ShaderSystemInterface::Get();
-        for (auto iter : shaderSystem->GetGlobalShaderOptions())
-        {
-            const AZ::Name& shaderOptionName = iter.first;
-            RPI::ShaderOptionValue value = iter.second;
-            if (!m_material->SetSystemShaderOption(shaderOptionName, value).IsSuccess())
-            {
-                AZ_Warning("EditorStateMeshDrawPacket", false, "Shader option '%s' is owned by this this material. Global value for this option was ignored.", shaderOptionName.GetCStr());
-            }
-        }
+        // Same as MeshDrawPacket, including skipping the work when the global options haven't changed.
+        m_material->ApplyGlobalShaderOptions();
 
         // TODO(MaterialPipeline): We might want to detect duplicate ShaderItem objects here, and merge them to avoid redundant RHI DrawItems.
         m_material->ForAllShaderItems(

@@ -14,6 +14,7 @@
 
 #include <Atom/RPI.Public/ColorManagement/TransformColor.h>
 #include <Atom/RPI.Public/Material/Material.h>
+#include <Atom/RPI.Public/Shader/ShaderSystemInterface.h>
 #include <Atom/RPI.Public/Image/ImageSystemInterface.h>
 #include <Atom/RPI.Reflect/Shader/ShaderOptionGroup.h>
 #include <Atom/RPI.Reflect/Material/MaterialAssetCreator.h>
@@ -1357,6 +1358,55 @@ namespace UnitTest
             checkValueNotChanged(Name{"o_boolA"}, ShaderOptionValue{0});
             checkValueNotChanged(Name{"o_boolB"}, ShaderOptionValue{0});
         }
+    }
+
+    TEST_F(MaterialTests, TestApplyGlobalShaderOptionsFollowsChanges)
+    {
+        Ptr<ShaderOptionGroupLayout> optionsLayout = CreateTestOptionsLayout();
+        Data::Asset<ShaderAsset> shaderAsset = CreateTestShaderAsset(Uuid::CreateRandom(), m_testMaterialSrgLayout, optionsLayout);
+
+        MaterialTypeAssetCreator materialTypeCreator;
+        materialTypeCreator.Begin(Uuid::CreateRandom());
+        materialTypeCreator.AddShader(shaderAsset);
+        materialTypeCreator.AddShader(shaderAsset);
+        materialTypeCreator.SetMaterialShaderParameterLayout(m_testMaterialShaderParameterLayout);
+        materialTypeCreator.End(m_testMaterialTypeAsset);
+
+        MaterialAssetCreator materialAssetCreator;
+        materialAssetCreator.Begin(Uuid::CreateRandom(), m_testMaterialTypeAsset);
+        materialAssetCreator.End(m_testMaterialAsset);
+
+        Data::Instance<Material> material = Material::FindOrCreate(m_testMaterialAsset);
+        ShaderSystemInterface* shaderSystem = ShaderSystemInterface::Get();
+        ASSERT_NE(nullptr, shaderSystem);
+
+        const auto expectEnumA = [&material](uint32_t expectedIndex)
+        {
+            for (const auto& shaderItem : material->GetGeneralShaderCollection())
+            {
+                EXPECT_EQ(expectedIndex, shaderItem.GetShaderOptions()->GetValue(Name{ "o_enumA" }).GetIndex());
+            }
+        };
+
+        // A global value reaches every shader.
+        shaderSystem->SetGlobalShaderOption(Name{ "o_enumA" }, ShaderOptionValue{ 1 });
+        material->ApplyGlobalShaderOptions();
+        expectEnumA(1);
+
+        // Setting the option directly invalidates the applied state, so the next apply restores the global value.
+        material->SetSystemShaderOption(Name{ "o_enumA" }, ShaderOptionValue{ 0 });
+        expectEnumA(0);
+        material->ApplyGlobalShaderOptions();
+        expectEnumA(1);
+
+        // Applying again with nothing changed leaves the values alone.
+        material->ApplyGlobalShaderOptions();
+        expectEnumA(1);
+
+        // A new global value is picked up by the next apply.
+        shaderSystem->SetGlobalShaderOption(Name{ "o_enumA" }, ShaderOptionValue{ 2 });
+        material->ApplyGlobalShaderOptions();
+        expectEnumA(2);
     }
 
     TEST_F(MaterialTests, Error_InvalidShaderOptionValue)

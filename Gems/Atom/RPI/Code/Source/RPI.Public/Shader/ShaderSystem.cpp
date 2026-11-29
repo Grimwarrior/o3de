@@ -122,8 +122,18 @@ namespace AZ
 
             if (changed)
             {
+                // Before the signal, so handlers that rebuild draw packets already see the new version.
+                if (++m_globalShaderOptionsVersion == 0)
+                {
+                    ++m_globalShaderOptionsVersion;
+                }
                 m_globalShaderOptionUpdatedEvent.Signal(shaderOptionName, AZStd::move(value));
             }
+        }
+
+        uint32_t ShaderSystem::GetGlobalShaderOptionsVersion() const
+        {
+            return m_globalShaderOptionsVersion.load();
         }
 
         ShaderOptionValue ShaderSystem::GetGlobalShaderOption(const AZ::Name& shaderOptionName)

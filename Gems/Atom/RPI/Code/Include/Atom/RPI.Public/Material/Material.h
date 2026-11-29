@@ -10,6 +10,8 @@
 
 #include <AzCore/Asset/AssetCommon.h>
 #include <AzCore/Instance/InstanceData.h>
+#include <AzCore/std/parallel/atomic.h>
+#include <AzCore/std/parallel/mutex.h>
 
 #include <Atom/RPI.Reflect/Material/MaterialAsset.h>
 #include <Atom/RPI.Reflect/Material/MaterialPropertyCollection.h>
@@ -128,7 +130,8 @@ namespace AZ
             //! @param return the number of shader options that were updated, or Failure if the material owns the indicated shader option.
             AZ::Outcome<uint32_t> SetSystemShaderOption(const Name& shaderOptionName, RPI::ShaderOptionValue value);
 
-            //! Apply all global shader options to this material
+            //! Apply all global shader options to this material; does nothing if they haven't changed since the last call.
+            //! Safe to call from several threads at once, as meshes sharing the material do while building draw packets.
             void ApplyGlobalShaderOptions();
 
             //! Override the material's default PSO handling setting.
@@ -183,6 +186,9 @@ namespace AZ
             //! Helper function to reinitialize the material while preserving property values.
             void ReInitKeepPropertyValues();
 
+            //! SetSystemShaderOption without invalidating the applied global shader options; ApplyGlobalShaderOptions uses it.
+            AZ::Outcome<uint32_t> SetSystemShaderOptionValue(const Name& shaderOptionName, RPI::ShaderOptionValue value);
+
             //! Helper function for setting the value of a shader option, allowing for specialized handling of specific types.
             //! This template is explicitly specialized in the cpp file.
             bool SetShaderOption(ShaderOptionGroup& options, ShaderOptionIndex shaderOptionIndex, const MaterialPropertyValue & value);
@@ -236,6 +242,10 @@ namespace AZ
             bool m_isInitializing = false;
 
             MaterialPropertyPsoHandling m_psoHandling = MaterialPropertyPsoHandling::Warning;
+
+            //! GetGlobalShaderOptionsVersion() last applied to the shader items, or 0 when they need applying.
+            AZStd::atomic<uint32_t> m_appliedGlobalShaderOptionsVersion{ 0 };
+            AZStd::mutex m_globalShaderOptionsMutex;
 
             //! AZ::Event is not thread safe, so we have to do our own thread safe code
             //! because MeshDrawPacket can connect to this event from different threads.
