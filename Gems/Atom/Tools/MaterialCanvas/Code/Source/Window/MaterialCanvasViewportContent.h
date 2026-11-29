@@ -82,9 +82,8 @@ namespace MaterialCanvas
         //! Source path of a generated file with @extension, preferring the preview output set (used by the in-memory path).
         AZStd::string GetGeneratedFilePath(const AZ::Uuid& documentId, AZStd::string_view extension) const;
 
-        //! Builds and assigns the material in process, bypassing FinalStage/MaterialBuilder; false (no change) if inputs aren't ready.
-        //! @deferred is set when the in-memory path is the right one but isn't ready; the caller must then leave the viewport alone
-        //! rather than fall back to the asset system, whose preview shader may not match the material type.
+        //! Builds and assigns the material in process, bypassing FinalStage/MaterialBuilder; false if inputs aren't ready.
+        //! @deferred means wait: don't fall back to the asset system, whose preview shader may not match the material type.
         bool ApplyInMemoryMaterial(const AZ::Uuid& documentId, bool& deferred);
 
         //! Starts a background job compiling @materialTypeAsset's shaders if none is running; never on the main thread.

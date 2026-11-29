@@ -138,11 +138,8 @@ namespace MaterialCanvas
                 continue;
             }
 
-            // Attempt to load all of the template files referenced by this node. All of the template data will be tokenized into individual
-            // lines and stored in a container so then multiple passes can be made on each file, substituting tokens and filling in
-            // details provided by the graph. None of the files generated from this node will be saved until they have all been processed.
-            // Template files for material types will be processed in their own pass Because they require special handling and need to be
-            // saved before material file templates to not trigger asset processor dependency errors.
+            // Load the node's templates as lines for the substitution passes; nothing is saved until all are processed, and material
+            // types are built in their own pass, saved before materials to avoid Asset Processor dependency errors.
             if (!LoadTemplatesForCurrentNode())
             {
                 return FinishCompile(State::Failed);
@@ -177,35 +174,18 @@ namespace MaterialCanvas
                     // Decide which literals this set reads from material parameters before any SLOTVALUE is substituted.
                     BuildPromotedLiteralTable();
 
-                    // The next phase injects shader code instructions assembled by traversing the graph from each of the input slots on
-                    // the current node. The O3DE_GENERATED_INSTRUCTIONS_BEGIN marker will be followed by a list of input slot names
-                    // corresponding to required variables in the shader. Instructions will only be generated for the current node and
-                    // nodes connected to the specified inputs. This will allow multiple O3DE_GENERATED_INSTRUCTIONS blocks with different
-                    // inputs to be specified in multiple locations across multiple files from a single graph.
-
-                    // This will also keep track of nodes with instructions and data that contribute to the final shader code. The list
-                    // of contributing nodes will be used to exclude unused material inputs from generated SRGs and material types.
+                    // Fill each O3DE_GENERATED_INSTRUCTIONS block from the nodes feeding its listed input slots, recording which
+                    // nodes contribute so unused material inputs stay out of the SRG and material type.
                     BuildInstructionsForCurrentNode(currentNode);
                     if (IsCancelRequested())
                     {
                         return FinishCompile(State::Canceled);
                     }
 
-                    // Only literals that made it into the code become parameters; an unreferenced one would be stripped by the
-                    // shader compiler and then fail the material type build.
+                    // Only literals the code references become parameters; the shader compiler would strip the rest.
                     CollectUsedPromotedLiterals();
 
-                    // At this point, all of the instructions have been generated for all of the template files used by this node. We
-                    // now also have a complete list of all nodes that contributed instructions to the final shader code across all of
-                    // the files. Now, we can safely generate the material SRG and material type that only contain variables referenced
-                    // in the shaders. Without tracking this, all variables would be included in the SRG and material type. The shader
-                    // compiler would eliminate unused variables from the compiled shader code. The material type would fail to build if
-                    // it referenced any of the eliminated variables.
-
-                    // Note: The pipeline based output nodes (Standard PBR) read the MaterialParameters struct, which is generated
-                    // automatically from the material properties with a shaderInput connection, and have no
-                    // O3DE_GENERATED_MATERIAL_SRG block. Output nodes whose shaders declare their own MaterialSrg (the Particle Ribbon
-                    // node) put that block in the SRG and get the members here.
+                    // Only for shaders that declare their own MaterialSrg (Particle Ribbon); pipeline outputs get MaterialParameters.
                     BuildMaterialSrgForCurrentNode();
                 }
 
@@ -310,9 +290,7 @@ namespace MaterialCanvas
                     // against slot names. The largest vector size is recorded for each slot group.
                     const AZStd::regex slotDataTypeGroupRegex(slotDataTypeGroup, AZStd::regex::flag_type::icase);
 
-                    // Some nodes might specify a minimum vector size needed to up convert slot values for azsl snippet or output slot
-                    // requirements. Search all slots in the data type group for the minimum vector size setting to update the default
-                    // minimum vector size.
+                    // Start from the largest materialPropertyMinVectorSize any slot in the group asks for.
                     unsigned int vectorSize = 0;
                     AtomToolsFramework::VisitDynamicNodeSlotConfigs(
                         nodeConfig,
@@ -1081,13 +1059,8 @@ namespace MaterialCanvas
         // Force delete prior versions of files to be generated if settings are configured to do so.
         DeleteExistingFilesForCurrentNode();
 
-        // Reset the asset processor fingerprint for material and material type files to force them to recompile even if nothing
-        // changed. Source material files, generated by material canvas graph templates, never change after they're first generated.
-        // Material type and shader source files change constantly based on the configuration of the graph. The AP is not
-        // reprocessing or triggering asset notifications for unmodified material assets even though the dependencies are changing.
-        // AssetSystemRequestBus::Events::ClearFingerprintForAsset is rarely used but specifically documented to resolve this problem.
-        // The consequence is that reflecting some changes in the preview may take more time because all generated assets will be
-        // reprocessed including material types where only a material input might have changed.
+        // Optionally clear material and material type fingerprints: the AP doesn't reprocess an unchanged material when only its
+        // dependencies change. Costs a full rebuild of the generated assets.
         ClearFingerprintsForCurrentNode();
 
         // Save all of the generated files except for materials and material types. Generated material type files must be saved after
@@ -1346,9 +1319,7 @@ namespace MaterialCanvas
             auto targetSlot = connection->GetTargetSlot();
             if (targetSlot == slot)
             {
-                // If there is an incoming connection to this slot, the name of the source slot from the incoming connection will be used as
-                // part of the value for the slot. It must be cast to the correct vector type for generated code. These conversions will be
-                // extended once the code generator is separated from the document class.
+                // A connected slot reads the source slot's variable, cast to this slot's vector size.
                 const AZStd::any sourceSlotValue = GetValueFromSlotOrConnection(sourceSlot);
                 const AZStd::string sourceSlotSymbolName =
                     IsRerouteNode(sourceSlot->GetParentNode()) ? GetAzslValueFromSlot(sourceSlot) : GetSymbolNameFromSlot(sourceSlot);
@@ -1408,9 +1379,7 @@ namespace MaterialCanvas
             return "params." + promoted->second.m_memberName;
         }
 
-        // If the slot's embedded value is being used then generate shader code to represent it. More generic options will be explored to
-        // clean this code up, possibly storing numeric values in a two-dimensional floating point array with the layout corresponding to
-        // most vector and matrix types.
+        // Otherwise write the slot's own value as an AZSL literal.
         if (auto v = AZStd::any_cast<const AZ::Color>(&slotValue))
         {
             return AZStd::string::format("{%g, %g, %g, %g}", v->GetR(), v->GetG(), v->GetB(), v->GetA());
@@ -1545,9 +1514,7 @@ namespace MaterialCanvas
             substitutionSymbols.emplace_back(AZStd::string::format("SLOTVALUE\\(%s\\)", slot->GetName().c_str()), GetAzslValueFromSlot(slot));
             substitutionSymbols.emplace_back(AZStd::string::format("SLOTNAME\\(%s\\)", slot->GetName().c_str()), GetSymbolNameFromSlot(slot));
 
-            // This expression will allow direct substitution of node variable names in node configurations with the decorated symbol name.
-            // It will match whole words only. No additional decoration should be required on the node configuration side. However, support
-            // for the older slot type, name, value substitutions are still supported as a convenience.
+            // Bare slot names (whole words) become the decorated symbol, so node configs need no SLOTNAME() wrapping.
             substitutionSymbols.emplace_back(AZStd::string::format("\\b%s\\b", slot->GetName().c_str()), GetSymbolNameFromSlot(slot));
         }
 
@@ -1885,9 +1852,7 @@ namespace MaterialCanvas
         // Search the graph for nodes defining material input properties that should be added to the material type and material SRG
         for (const auto& inputNode : instructionNodes)
         {
-            // Search for all slots with settings indicating that material type properties should be generated. The settings can correspond
-            // to shader inputs, shader options, and other material property values that may or may not have matching entries in the
-            // material SRG.
+            // Slots with materialProperty* settings become material type properties (shader inputs, options or internal values).
             AZStd::vector<AZStd::pair<GraphModel::ConstSlotPtr, DynamicNodeSlotConfig>> materialPropertyValueSlots;
             if (auto dynamicNode = azrtti_cast<const DynamicNode*>(inputNode.get()))
             {
@@ -1932,20 +1897,11 @@ namespace MaterialCanvas
                     GetSettingValueByName(materialPropertyValueSlotConfig.m_settings, "materialPropertyConnectionType")
                     });
 
-                // While this might change, material properties representing shader inputs generally have their name, display name,
-                // description, and other details spread across multiple, user configurable slots on the same node. Shader options don't
-                // need a user configurable name or description because they refer to a predefined option name that will always be used the
-                // same way. Several shader options can be exposed on the same node. Because of that, shader options must specify their
-                // connection name and copy the name and description directly from the slot instead of having the users enter one.
+                // Shader inputs take their name and description from the node's user slots; everything else (shader options, several
+                // per node) takes them from the slot config.
                 const auto& materialPropertyUseSlotConfig = !AZ::StringFunc::Equal(materialPropertyConnectionType, "ShaderInput");
 
-                // The material property name must be unique relative to its group. Material property names are used to read and write
-                // property values through the material system API. These will be stored with default values in the material type and
-                // overridden values per material. In material canvas, rather than overwhelming the user with Learning and managing the
-                // differences between IDs, names, and display names, we will generate the values for symbol and display names Based on a
-                // single user specified material input name, slot settings, or the symbol name generated from the node and slot IDs.
-
-                // Find the most appropriate name to use for this property, prioritizing static settings for shader options first.
+                // Symbol and display names derive from one name, unique within its group: static settings first, then the user's input.
                 const auto& materialPropertyName = GetFirstNonEmptyString({
                     GetSettingValueByName(materialPropertyValueSlotConfig.m_settings, "materialPropertyName"),
                     GetSettingValueByName(materialPropertyValueSlotConfig.m_settings, "materialPropertyDisplayName"),

@@ -382,9 +382,7 @@ namespace AtomToolsFramework
             path = GetPathWithoutAlias(path);
         }
 
-        // Create a custom filter function to plug into the asset selection model. The filter function will only display source assets
-        // matching one of the supported extensions. It will also ignore files in the cache folder, usually intermediate assets. This is
-        // much faster than the previous iteration using regular expressions.
+        // Show only source assets with a supported extension, skipping the cache folder (usually intermediate assets).
         auto filterFn = [&](const AssetBrowserEntry* entry)
         {
             if (entry->GetEntryType() != AssetBrowserEntry::AssetEntryType::Source)

@@ -470,9 +470,8 @@ namespace MaterialCanvas
             return;
         }
 
-        // The asset system's preview shader isn't rebuilt when the graph's code or parameter struct changes (the preview templates skip
-        // include dependencies), so pairing it with the current material type can read parameters at the wrong offsets and hang the
-        // GPU. Keep what is on screen until shaders compiled here match; the compile job or a catalog update applies again.
+        // Keep the screen rather than fall back: the asset system's preview shader may predate the parameter struct, and reading it at
+        // the wrong offsets can hang the GPU. The compile job or a catalog update applies again.
         if (deferred)
         {
             AZ_TracePrintf(
@@ -486,10 +485,7 @@ namespace MaterialCanvas
             "Preview material applied through the asset system%s.\n",
             m_appliedMaterialAssetId.IsValid() ? "" : " (nothing resolved yet, so nothing is on screen)");
 
-        // When material canvas generates assets, material input property values are assigned as default values in the material type instead
-        // of overridden values in the material. The generated material asset is empty except for a single field referencing the material
-        // type. Because the material asset never changes, it won't be reprocessed by the AP or treated as a unique asset in the asset
-        // system. We force the viewport to create a unique material instance every time a change needs to be reflected in material canvas.
+        // The generated material barely changes between edits, so force a unique instance or the asset system would reuse the old one.
         AZ::Render::MaterialAssignment materialAssignment;
         materialAssignment.m_materialAsset.Create(m_appliedMaterialAssetId, AZ::Data::AssetLoadBehavior::PreLoad);
         materialAssignment.m_materialInstanceMustBeUnique = true;

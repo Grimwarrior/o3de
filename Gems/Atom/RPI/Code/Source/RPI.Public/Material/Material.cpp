@@ -148,9 +148,7 @@ namespace AZ
                     return true;
                 });
 
-            // Usually SetProperties called above will increment this change ID to invalidate
-            // the material, but some materials might not have any properties, and we need
-            // the material to be invalidated particularly when hot-reloading.
+            // Invalidate even materials with no properties, which SetProperties wouldn't, so hot reloads take effect.
             ++m_currentChangeId;
 
             Compile();
@@ -288,9 +286,7 @@ namespace AZ
 
         void Material::ApplyGlobalShaderOptions()
         {
-            // [GFX TODO][ATOM-5625] This really needs to be optimized to put the burden on setting global shader options, not applying
-            // global shader options. For example, make the shader system collect a map of all shaders and ShaderVaraintIds, and look up the
-            // shader option names at set-time.
+            // [GFX TODO][ATOM-5625] Resolve option names when global options are set, not every time they're applied.
             ShaderSystemInterface* shaderSystem = ShaderSystemInterface::Get();
             for (auto iter : shaderSystem->GetGlobalShaderOptions())
             {
@@ -309,13 +305,8 @@ namespace AZ
 
         void Material::SetPsoHandlingOverride(MaterialPropertyPsoHandling psoHandlingOverride)
         {
-            // On some platforms, PipelineStateObjects must be pre-compiled and shipped with the game; they cannot be compiled at runtime.
-            // So at some point the material system needs to be smart about when it allows PSO changes and when it doesn't. There is a task
-            // scheduled to thoroughly address this in 2022, but for now we just report a warning to alert users who are using the engine in
-            // a way that might not be supported for much longer. PSO changes should only be allowed in developer tools (though we could
-            // also expose a way for users to enable dynamic PSO changes if their project only targets platforms that support this). PSO
-            // modifications are allowed during initialization because that's using the stored asset data, which the asset system can access
-            // to pre-compile the necessary PSOs.
+            // Some platforms can only use pre-compiled PSOs, so PSO changes after initialization only warn and belong in developer
+            // tools; initialization is fine, as its PSOs come from asset data that can be pre-compiled.
 
             m_psoHandling = psoHandlingOverride;
         }
@@ -341,9 +332,7 @@ namespace AZ
         {
             ShaderReloadDebugTracker::ScopedSection reloadSection(
                 "{%p}->Material::OnShaderReinitialized %s", this, shader.GetAsset().GetHint().c_str());
-            // Note that it might not be strictly necessary to reinitialize the entire material, we might be able to get away with
-            // just bumping the m_currentChangeId or some other minor updates. But it's pretty hard to know what exactly needs to be
-            // updated to correctly handle the reload, so it's safer to just reinitialize the whole material.
+            // Reinitialize the whole material: working out exactly what a reload invalidates is error-prone.
             ReInitKeepPropertyValues();
         }
 
@@ -351,9 +340,7 @@ namespace AZ
         {
             ShaderReloadDebugTracker::ScopedSection reloadSection(
                 "{%p}->Material::OnShaderAssetReinitialized %s", this, shaderAsset.GetHint().c_str());
-            // Note that it might not be strictly necessary to reinitialize the entire material, we might be able to get away with
-            // just bumping the m_currentChangeId or some other minor updates. But it's pretty hard to know what exactly needs to be
-            // updated to correctly handle the reload, so it's safer to just reinitialize the whole material.
+            // Reinitialize the whole material: working out exactly what a reload invalidates is error-prone.
             ReInitKeepPropertyValues();
         }
 
@@ -362,27 +349,20 @@ namespace AZ
             ShaderReloadDebugTracker::ScopedSection reloadSection(
                 "{%p}->Material::OnShaderVariantReinitialized %s", this, shaderVariant.GetShaderVariantAsset().GetHint().c_str());
 
-            // Move m_shaderVariantReadyEvent to a local AZ::Event in order to allow
-            // the handlers to be signaled outside of the mutex lock.
-            // This allows other threads to register their handlers while this thread
-            // is invoking Signal() on the current snapshot of handlers.
+            // Signal a local copy of the event outside the lock, so other threads can register handlers meanwhile.
             decltype(m_shaderVariantReadyEvent) localShaderVariantReadyEvent;
             {
                 AZStd::scoped_lock lock(m_shaderVariantReadyEventMutex);
                 localShaderVariantReadyEvent = AZStd::move(m_shaderVariantReadyEvent);
             }
 
-            // Note: we don't need to re-compile the material if a shader variant is ready or changed
-            // The DrawPacket created for the material need to be updated since the PSO need to be re-creaed.
-            // This event can be used to notify the owners to update their DrawPackets.
+            // The material needs no recompile, but owners must rebuild their DrawPackets because the PSO changes.
             localShaderVariantReadyEvent.Signal();
 
             // Finally restore m_shaderVariantReadyEvent but making sure to claim any new handlers that were added
             // in other threads while Signal() was being called.
             {
-                // Swap the local handlers with the current m_notifiers which
-                // will contain any handlers added during the signaling of the
-                // local event
+                // The member event now holds only handlers added during Signal(); swap and merge them back in.
                 AZStd::scoped_lock lock(m_shaderVariantReadyEventMutex);
                 AZStd::swap(m_shaderVariantReadyEvent, localShaderVariantReadyEvent);
                 // Append any added handlers to the m_notifier structure
@@ -588,9 +568,7 @@ namespace AZ
 
                     for (const MaterialPropertyOutputId& connection : propertyDescriptor->GetOutputConnections())
                     {
-                        // Note that ShaderInput is not supported for internal properties. Internal properties are used exclusively for the
-                        // .materialpipeline which is not allowed to access to the MaterialSrg, only the .materialtype should know about the
-                        // MaterialSrg.
+                        // No ShaderInput here: internal properties belong to the .materialpipeline, which can't see the MaterialSrg.
                         [[maybe_unused]] bool applied = TryApplyPropertyConnectionToShaderOption(value, connection) ||
                             TryApplyPropertyConnectionToShaderEnable(value, connection);
 

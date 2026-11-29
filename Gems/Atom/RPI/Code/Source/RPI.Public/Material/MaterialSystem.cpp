@@ -239,9 +239,8 @@ namespace AZ::RPI
         auto materialAsset = material->GetAsset();
         auto materialTypeAsset = materialAsset->GetMaterialTypeAsset();
 
-        // Note: We store the Material-Parameters in a single SRG, but each object gets it's own draw-item, which holds the shader
-        // options, so we don't need to consider them. However, for raytracing or deferred approaches, where one shader shades multiple
-        // material-instances, we probably want to different Material-IDs for different Shader Options
+        // Shader options live on each draw item, so the material type alone picks the ID; raytracing or deferred shading, where one
+        // shader shades many instances, may need per-option IDs.
         auto materialTypeAssetIterator = m_materialTypeIndicesMap.find(materialTypeAsset.GetId());
         if (materialTypeAssetIterator == m_materialTypeIndicesMap.end())
         {

@@ -16,9 +16,7 @@
 
 namespace MaterialCanvas
 {
-    //! MaterialGraphCompiler traverses a material graph, searching for and splicing shader code snippets, variable values and definitions,
-    //! and other information into complete, functional material types, materials, and shaders. Currently, the resulting files will be
-    //! generated an output into the same folder location has the source graph.
+    //! Splices a material graph's shader snippets, values and definitions into material types, materials and shaders.
     class MaterialGraphCompiler : public AtomToolsFramework::GraphCompiler
     {
     public:
@@ -153,9 +151,7 @@ namespace MaterialCanvas
         // Convert a stored slot value into a string representation that can be injected into AZSL shader code.
         AZStd::string GetAzslValueFromSlot(GraphModel::ConstSlotPtr slot) const;
 
-        // Generate AZSL to insert/substitute members in the material SRG definition. The code for most data types is relatively small and
-        // can be entered manually but SamplerState and other data types with several members need additional Handling transform the data
-        // into the required format.
+        // AZSL declaring this slot's material SRG member, written out in full for SamplerState and other multi-member types.
         AZStd::string GetAzslSrgMemberFromSlot(
             GraphModel::ConstNodePtr node, const AtomToolsFramework::DynamicNodeSlotConfig& slotConfig) const;
 
@@ -202,8 +198,7 @@ namespace MaterialCanvas
         // Convert all material input nodes into AZSL lines of variables that can be injected into the material SRG
         AZStd::vector<AZStd::string> GetMaterialPropertySrgMemberFromNodes(const AZStd::vector<GraphModel::ConstNodePtr>& instructionNodes) const;
 
-        // Creates and exports a material type source file by loading an existing template, replacing special tokens, and injecting
-        // properties defined in material input nodes.
+        // Writes the material type from its template, adding properties from material input nodes and promoted literals.
         // Not const: records the graph's property values and how the generated material type changed, for the rest of the compile.
         bool BuildMaterialTypeFromTemplate(
             GraphModel::ConstNodePtr templateNode,
