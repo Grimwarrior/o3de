@@ -1006,6 +1006,34 @@ namespace AssetProcessor
 
         for (auto itProcessedAsset = m_assetProcessedList.begin(); itProcessedAsset != m_assetProcessedList.end(); )
         {
+            // A job can finish after its source is gone, e.g. an intermediate its builder stopped emitting. Recording its products
+            // needs the source's UUID, and the asserts that followed shut the Asset Processor down. Drop the result as the failure
+            // path does for a deleted source; the source's removal cleans up whatever it had in the database.
+            const QString absoluteSourcePath = itProcessedAsset->m_entry.GetAbsoluteSourcePath();
+            if (!QFile::exists(absoluteSourcePath))
+            {
+                AZ_TracePrintf(
+                    AssetProcessor::ConsoleChannel,
+                    "Source file %s no longer exists, discarding the results of its job.\n",
+                    absoluteSourcePath.toUtf8().constData());
+
+                for (const AssetBuilderSDK::JobProduct& product : itProcessedAsset->m_response.m_outputProducts)
+                {
+                    AssetUtilities::ProductPath productPath(product.m_productFileName, itProcessedAsset->m_entry.m_platformInfo.m_identifier);
+                    ProductAssetWrapper(product, productPath).DeleteFiles(false);
+                }
+
+                AzToolsFramework::AssetSystem::JobInfo jobInfo;
+                jobInfo.m_watchFolder = itProcessedAsset->m_entry.m_sourceAssetReference.ScanFolderPath().Native();
+                jobInfo.m_sourceFile = itProcessedAsset->m_entry.m_sourceAssetReference.RelativePath().Native();
+                jobInfo.m_platform = itProcessedAsset->m_entry.m_platformInfo.m_identifier;
+                jobInfo.m_jobKey = itProcessedAsset->m_entry.m_jobKey.toUtf8().constData();
+                Q_EMIT JobRemoved(jobInfo);
+
+                itProcessedAsset = m_assetProcessedList.erase(itProcessedAsset);
+                continue;
+            }
+
             AZStd::unordered_set<AZ::u32> existingSubIDs;
             bool remove = false;
             for (const AssetBuilderSDK::JobProduct& product : itProcessedAsset->m_response.m_outputProducts)
