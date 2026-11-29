@@ -797,7 +797,9 @@ namespace AZ::Data
             return;
         }
 
-        AZStd::scoped_lock<AZStd::recursive_mutex> assetLock(m_assetMutex);
+        // Both locks together: ReleaseAssetContainersForAsset needs the container mutex too, and taking it while already holding only
+        // the asset mutex deadlocked against a load job, which holds the container mutex while waiting for the asset mutex.
+        AZStd::scoped_lock assetLock(m_assetMutex, m_assetContainerMutex);
         // First, release any containers that were loading this asset
         for (auto asset = m_assets.begin();asset != m_assets.end();)
         {
