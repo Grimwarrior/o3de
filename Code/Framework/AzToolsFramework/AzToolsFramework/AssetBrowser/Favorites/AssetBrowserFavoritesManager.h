@@ -32,6 +32,7 @@ namespace AzToolsFramework
             : private AzFramework::AssetCatalogEventBus::Handler
             , private AssetBrowserFavoriteRequestBus::Handler
             , private AzToolsFramework::AssetBrowser::AssetBrowserComponentNotificationBus::Handler
+            , private AssetBrowserModelNotificationBus::Handler
         {
         public:
             AZ_CLASS_ALLOCATOR(AssetBrowserFavoritesManager, AZ::SystemAllocator);
@@ -67,6 +68,12 @@ namespace AzToolsFramework
             // AssetCatalogBus::Handler overrides
             //////////////////////////////////////////////////////////////////////////
             void OnCatalogAssetRemoved(const AZ::Data::AssetId& assetId, const AZ::Data::AssetInfo& assetInfo) override;
+
+            //////////////////////////////////////////////////////////////////////////
+            // AssetBrowserModelNotificationBus::Handler overrides
+            //////////////////////////////////////////////////////////////////////////
+            //! The entry is freed right after this; a favorite still pointing at it crashed the favorites view.
+            void EntryRemoved(const AssetBrowserEntry* entry) override;
 
             static const char* s_environmentVariableName;
             static AZ::EnvironmentVariable<AssetBrowserFavoritesManager*> g_globalInstance;

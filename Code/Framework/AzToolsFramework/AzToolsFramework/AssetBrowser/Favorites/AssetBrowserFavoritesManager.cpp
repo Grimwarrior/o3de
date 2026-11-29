@@ -48,10 +48,12 @@ namespace AzToolsFramework
             AssetBrowserFavoriteRequestBus::Handler::BusConnect();
             AssetBrowserComponentNotificationBus::Handler::BusConnect();
             AzFramework::AssetCatalogEventBus::Handler::BusConnect();
+            AssetBrowserModelNotificationBus::Handler::BusConnect();
         }
 
         AssetBrowserFavoritesManager ::~AssetBrowserFavoritesManager()
         {
+            AssetBrowserModelNotificationBus::Handler::BusDisconnect();
             AzFramework::AssetCatalogEventBus::Handler::BusDisconnect();
             AssetBrowserComponentNotificationBus::Handler::BusDisconnect();
             AssetBrowserFavoriteRequestBus::Handler::BusDisconnect();
@@ -141,7 +143,7 @@ namespace AzToolsFramework
         void AssetBrowserFavoritesManager::RemoveEntryFromFavorites(const AssetBrowserEntry* item)
         {
             const auto favoriteIt = m_favoriteEntriesCache.find(item);
-            if (favoriteIt != m_favoriteEntriesCache.end() || !favoriteIt->second)
+            if (favoriteIt != m_favoriteEntriesCache.end() && favoriteIt->second)
             {
                 auto removeIt = AZStd::find(m_favorites.begin(), m_favorites.end(), favoriteIt->second);
 
@@ -161,7 +163,7 @@ namespace AzToolsFramework
         void AssetBrowserFavoritesManager::ViewEntryInAssetBrowser(AssetBrowserFavoritesView* targetWindow, const AssetBrowserEntry* favorite)
         {
             const auto favoriteIt = m_favoriteEntriesCache.find(favorite);
-            if (favoriteIt != m_favoriteEntriesCache.end() || !favoriteIt->second)
+            if (favoriteIt != m_favoriteEntriesCache.end() && favoriteIt->second)
             {
                 AssetBrowserFavoritesModel* model = targetWindow->GetModel();
                 if (model)
@@ -269,6 +271,30 @@ namespace AzToolsFramework
             AssetBrowserFavoritesProjectSettings projectSettings;
             registry->GetObject(projectSettings, registryPath);
 
+            // Adds the entry at @filePath as a favorite, or keeps the path as unresolved when the cache doesn't have it (yet).
+            const auto addFavoriteByPath = [this](const AZStd::string& filePath)
+            {
+                const auto itFile = EntryCache::GetInstance()->m_absolutePathToFileId.find(filePath);
+                const auto itABEntry = itFile != EntryCache::GetInstance()->m_absolutePathToFileId.end()
+                    ? EntryCache::GetInstance()->m_fileIdMap.find(itFile->second)
+                    : EntryCache::GetInstance()->m_fileIdMap.end();
+
+                if (itABEntry == EntryCache::GetInstance()->m_fileIdMap.end())
+                {
+                    if (AZStd::find(m_unresolvedFavoritePaths.begin(), m_unresolvedFavoritePaths.end(), filePath) ==
+                        m_unresolvedFavoritePaths.end())
+                    {
+                        m_unresolvedFavoritePaths.push_back(filePath);
+                    }
+                    return;
+                }
+
+                if (!GetIsFavoriteAsset(itABEntry->second))
+                {
+                    AddFavoriteAsset(itABEntry->second);
+                }
+            };
+
             for (const FavoriteRecord& record : projectSettings.m_items)
             {
                 if (record.m_isSearch)
@@ -284,34 +310,15 @@ namespace AzToolsFramework
                     continue;
                 }
 
-                AZStd::string filePath = AZ::IO::PathView(record.m_entryPath).LexicallyNormal().String();
-
-                const auto itFile = EntryCache::GetInstance()->m_absolutePathToFileId.find(filePath);
-                if (itFile == EntryCache::GetInstance()->m_absolutePathToFileId.end())
-                {
-                    // Cache not populated yet - keep so it is not lost on next save
-                    m_unresolvedFavoritePaths.push_back(filePath);
-                    continue;
-                }
-
-                const auto itABEntry = EntryCache::GetInstance()->m_fileIdMap.find(itFile->second);
-                if (itABEntry == EntryCache::GetInstance()->m_fileIdMap.end())
-                {
-                    m_unresolvedFavoritePaths.push_back(filePath);
-                    continue;
-                }
-
-                AddFavoriteAsset(itABEntry->second);
+                // Cache not populated yet: the path is kept so it is not lost on the next save.
+                addFavoriteByPath(AZ::IO::PathView(record.m_entryPath).LexicallyNormal().String());
             }
 
-            // Carry forward any previously unresolved paths that this session also could not resolve.
+            // Previously unresolved paths get another chance; those still missing are carried forward. Without this a favorite
+            // that was unresolved once stayed in the registry but never appeared again.
             for (const AZStd::string& path : projectSettings.m_unresolvedPaths)
             {
-                if (AZStd::find(m_unresolvedFavoritePaths.begin(), m_unresolvedFavoritePaths.end(), path)
-                    == m_unresolvedFavoritePaths.end())
-                {
-                    m_unresolvedFavoritePaths.push_back(path);
-                }
+                addFavoriteByPath(path);
             }
 
             m_loading = false;
@@ -394,6 +401,30 @@ namespace AzToolsFramework
             AssetBrowserEntry* entry = sourceIt->second;
 
             RemoveEntryFromFavorites(entry);
+        }
+
+        void AssetBrowserFavoritesManager::EntryRemoved(const AssetBrowserEntry* entry)
+        {
+            const auto favoriteIt = m_favoriteEntriesCache.find(entry);
+            if (favoriteIt == m_favoriteEntriesCache.end())
+            {
+                return;
+            }
+
+            // Kept as an unresolved path, like a favorite LoadFavorites can't find, so a file that comes back (a rebuilt
+            // intermediate, an undone rename) is a favorite again next session instead of being dropped.
+            const AZStd::string path = AZ::IO::PathView(entry->GetFullPath()).LexicallyNormal().String();
+            if (!path.empty() &&
+                AZStd::find(m_unresolvedFavoritePaths.begin(), m_unresolvedFavoritePaths.end(), path) == m_unresolvedFavoritePaths.end())
+            {
+                m_unresolvedFavoritePaths.push_back(path);
+            }
+
+            m_favorites.erase(AZStd::remove(m_favorites.begin(), m_favorites.end(), favoriteIt->second), m_favorites.end());
+            m_favoriteEntriesCache.erase(favoriteIt);
+
+            // Also tells the favorites view to reload, so it drops its copy of the pointer before the entry is freed.
+            SaveFavorites();
         }
 
         AZStd::vector<AssetBrowserFavoriteItem*> AssetBrowserFavoritesManager::GetFavorites()
