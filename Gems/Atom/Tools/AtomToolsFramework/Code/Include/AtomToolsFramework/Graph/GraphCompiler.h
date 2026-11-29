@@ -88,6 +88,13 @@ namespace AtomToolsFramework
             return m_productionOutputRequested;
         }
 
+        //! True while a compile asked for production output is running and hasn't written it yet; cancelling it then would leave
+        //! production at the previous save unless the next compile is asked for it again.
+        bool IsProductionOutputPending() const
+        {
+            return m_compileInProgress && m_productionOutputRequested && !m_productionOutputWritten;
+        }
+
         //! True when the separate production output is stale as of the last compile; single-output compilers return false.
         virtual bool IsProductionOutputStale() const
         {
@@ -107,6 +114,12 @@ namespace AtomToolsFramework
 
         //! Returns true after another graph edit has requested that the active compilation stop.
         bool IsCancelRequested() const;
+
+        //! Called by a derived compiler once a production compile has written its production output; see IsProductionOutputPending.
+        void MarkProductionOutputWritten()
+        {
+            m_productionOutputWritten = true;
+        }
 
         //! Publishes one terminal state (cancellation wins) and releases the reservation; the callback runs only on success.
         bool FinishCompile(State finalState, AZStd::function<void()> completionCallback = {});
@@ -139,6 +152,9 @@ namespace AtomToolsFramework
 
         // True when this compile was asked for the full production output. See SetProductionOutputRequested.
         AZStd::atomic_bool m_productionOutputRequested = false;
+
+        // Set once this compile's production output is written; cleared when a compile is reserved.
+        AZStd::atomic_bool m_productionOutputWritten = false;
         bool m_compileReserved = false;
 
         // Optional function for handling state changes

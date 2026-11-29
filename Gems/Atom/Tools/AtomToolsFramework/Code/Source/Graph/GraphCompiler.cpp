@@ -68,6 +68,7 @@ namespace AtomToolsFramework
                     m_compileInProgress = true;
                     m_compileReserved = true;
                     m_cancelRequested = false;
+                    m_productionOutputWritten = false;
                     return true;
                 default:
                     break;
@@ -194,6 +195,7 @@ namespace AtomToolsFramework
                     m_compileInProgress = true;
                     m_compileReserved = true;
                     m_cancelRequested = false;
+                    m_productionOutputWritten = false;
                     break;
                 default:
                     return false;

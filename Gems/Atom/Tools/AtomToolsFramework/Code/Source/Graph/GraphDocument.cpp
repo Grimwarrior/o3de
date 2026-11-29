@@ -431,6 +431,13 @@ namespace AtomToolsFramework
         m_compileGraphQueued = true;
         if (m_graphCompiler)
         {
+            // Cancelling a save's or apply's compile before it wrote production output would leave production at the previous save,
+            // since the compile this edit starts writes only the preview; so that one is asked for production too.
+            if (m_graphCompiler->IsProductionOutputPending())
+            {
+                m_compileProductionOutputQueued = true;
+            }
+
             // Signal the worker immediately; the queued flag still coalesces rapid edits into one compile.
             m_graphCompiler->Cancel();
         }

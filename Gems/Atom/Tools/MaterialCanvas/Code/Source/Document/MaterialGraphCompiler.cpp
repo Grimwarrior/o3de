@@ -205,6 +205,12 @@ namespace MaterialCanvas
             ++m_templateNodeCount;
         }
 
+        // Every output set is written; an edit cancelling the Asset Processor wait below needn't ask for production again.
+        if (IsProductionOutputRequested())
+        {
+            MarkProductionOutputWritten();
+        }
+
         // A value-only edit writes no preview file, so the mtime comparison can't see it; compare the values themselves instead.
         if (IsPreviewOutputEnabled())
         {
