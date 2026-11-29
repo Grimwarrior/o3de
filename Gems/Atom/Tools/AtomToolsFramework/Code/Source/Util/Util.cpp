@@ -21,6 +21,9 @@
 #include <AzCore/StringFunc/StringFunc.h>
 #include <AzCore/Utils/Utils.h>
 #include <AzCore/std/algorithm.h>
+#include <AzCore/std/parallel/atomic.h>
+#include <AzCore/std/parallel/mutex.h>
+#include <AzCore/std/parallel/scoped_lock.h>
 #include <AzCore/std/sort.h>
 #include <AzCore/std/string/regex.h>
 #include <AzFramework/API/ApplicationAPI.h>
@@ -965,13 +968,85 @@ namespace AtomToolsFramework
         return result;
     }
 
+    //! Source folders from the settings registry, approximating the Asset Processor's scan folders: the project, the engine's
+    //! Assets folder and each active gem's Assets folder (or the gem itself if it has none).
+    static AZStd::vector<AZStd::string> GetSupportedSourceFoldersFromSettingsRegistry()
+    {
+        AZStd::vector<AZStd::string> folders;
+
+        const auto addFolder = [&folders](const AZ::IO::Path& folder)
+        {
+            if (!folder.empty() && folder.IsAbsolute() && AZ::IO::SystemFile::IsDirectory(folder.c_str()))
+            {
+                folders.emplace_back(folder.LexicallyNormal().String());
+            }
+        };
+
+        addFolder(AZ::IO::Path(AZ::Utils::GetProjectPath().c_str()));
+        addFolder(AZ::IO::Path(AZ::Utils::GetEnginePath().c_str()) / "Assets");
+
+        if (auto settingsRegistry = AZ::SettingsRegistry::Get())
+        {
+            AZ::SettingsRegistryMergeUtils::VisitActiveGems(
+                *settingsRegistry,
+                [&addFolder](AZStd::string_view, AZStd::string_view gemPath)
+                {
+                    const AZ::IO::Path gemRoot(gemPath);
+                    const AZ::IO::Path gemAssets = gemRoot / "Assets";
+                    addFolder(AZ::IO::SystemFile::IsDirectory(gemAssets.c_str()) ? gemAssets : gemRoot);
+                });
+        }
+
+        AZStd::sort(folders.begin(), folders.end());
+        folders.erase(AZStd::unique(folders.begin(), folders.end()), folders.end());
+        return folders;
+    }
+
     AZStd::vector<AZStd::string> GetSupportedSourceFolders()
     {
+        // The last list the Asset Processor returned, reused whenever it can't answer.
+        static AZStd::mutex lastAssetSafeFoldersMutex;
+        static AZStd::vector<AZStd::string> lastAssetSafeFolders;
+
         AZStd::vector<AZStd::string> scanFolders;
         scanFolders.reserve(100);
 
-        AzToolsFramework::AssetSystemRequestBus::Broadcast(
-            &AzToolsFramework::AssetSystem::AssetSystemRequest::GetAssetSafeFolders, scanFolders);
+        bool retrieved = false;
+        AzToolsFramework::AssetSystemRequestBus::BroadcastResult(
+            retrieved, &AzToolsFramework::AssetSystem::AssetSystemRequest::GetAssetSafeFolders, scanFolders);
+
+        if (retrieved && !scanFolders.empty())
+        {
+            AZStd::scoped_lock lock(lastAssetSafeFoldersMutex);
+            lastAssetSafeFolders = scanFolders;
+        }
+        else
+        {
+            // Not connected, busy or hung: without a fallback every document path looked "not in a supported folder", so
+            // nothing could be opened or saved until the Asset Processor came back.
+            scanFolders.clear();
+            {
+                AZStd::scoped_lock lock(lastAssetSafeFoldersMutex);
+                scanFolders = lastAssetSafeFolders;
+            }
+
+            const bool usedLastList = !scanFolders.empty();
+            if (!usedLastList)
+            {
+                scanFolders = GetSupportedSourceFoldersFromSettingsRegistry();
+            }
+
+            static AZStd::atomic_bool reportedFallback{ false };
+            if (!reportedFallback.exchange(true))
+            {
+                AZ_Warning(
+                    "AtomToolsFramework",
+                    false,
+                    "The Asset Processor did not return its scan folders; using %s (%zu folders) to decide which files can be opened.",
+                    usedLastList ? "the last list it returned" : "the project and active gem folders",
+                    scanFolders.size());
+            }
+        }
 
         AZStd::erase_if(scanFolders, [](const AZStd::string& path){ return IsPathIgnored(path); });
         return scanFolders;
