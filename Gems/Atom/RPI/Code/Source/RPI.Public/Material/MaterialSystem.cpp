@@ -542,6 +542,12 @@ namespace AZ::RPI
                             continue;
                         }
 
+                        // Not created yet (PrepareMaterialParameterBuffers skipped it); leave the change pending for a later frame.
+                        if (!materialTypeEntry.m_parameterBuffer)
+                        {
+                            continue;
+                        }
+
                         auto shaderParamsData = instanceData.m_shaderParameter->GetStructuredBufferData();
                         materialTypeEntry.m_parameterBuffer->UpdateData(
                             shaderParamsData, shaderParamsSize, instanceIndex * shaderParamsSize);
@@ -640,11 +646,21 @@ namespace AZ::RPI
             }
             auto bufferSize = bufferEntrySize * materialTypeEntry.m_instanceIndices.MaxCount();
 
+            // No instance with parameters (or none at all): a zero-sized buffer can't be created, so there is nothing to bind yet.
+            if (bufferSize == 0)
+            {
+                continue;
+            }
+
             // create or resize the MaterialParameter-buffer for this material-type
             if (materialTypeEntry.m_parameterBuffer == nullptr)
             {
                 materialTypeEntry.m_parameterBuffer =
                     createMaterialParameterBuffer(materialTypeIndex, bufferEntrySize, materialTypeEntry.m_instanceData.size());
+                if (!materialTypeEntry.m_parameterBuffer)
+                {
+                    continue;
+                }
                 materialTypeEntry.m_parameterBufferView = createRawBufferView(materialTypeEntry.m_parameterBuffer);
             }
             else if (materialTypeEntry.m_parameterBuffer->GetBufferSize() < bufferSize)
@@ -695,11 +711,16 @@ namespace AZ::RPI
         if (m_sceneMaterialSrg)
         {
             const auto deviceCount{ AZ::RHI::RHISystemInterface::Get()->GetDeviceCount() };
+
+            // At least one entry: with no material types registered (every material released, or one reinitializing) a zero-sized
+            // buffer can't be created, and a null buffer was dereferenced below.
+            const size_t entryCount = AZStd::max<size_t>(m_materialTypeIndices.MaxCount(), 1);
+
             // init the data to upload: Material-Types without parameter buffer get a -1 read index
             AZStd::unordered_map<int, AZStd::vector<int32_t>> deviceBufferData;
             for (auto deviceIndex{ 0 }; deviceIndex < deviceCount; ++deviceIndex)
             {
-                deviceBufferData[deviceIndex].resize(m_materialTypeIndices.MaxCount(), -1);
+                deviceBufferData[deviceIndex].resize(entryCount, -1);
             }
 
             // collect the per-device read indices of the material parameter buffers
@@ -717,10 +738,15 @@ namespace AZ::RPI
             }
 
             // prepare / resize the GPU buffer
-            auto indicesBufferSize = static_cast<uint64_t>(sizeof(int32_t) * m_materialTypeIndices.MaxCount());
+            auto indicesBufferSize = static_cast<uint64_t>(sizeof(int32_t) * entryCount);
             if (!m_materialTypeBufferIndicesBuffer)
             {
-                m_materialTypeBufferIndicesBuffer = createBuffer(m_materialTypeData.size());
+                m_materialTypeBufferIndicesBuffer = createBuffer(entryCount);
+                if (!m_materialTypeBufferIndicesBuffer)
+                {
+                    // Leave the read indices dirty so the next frame tries again.
+                    return false;
+                }
             }
             if (m_materialTypeBufferIndicesBuffer->GetBufferSize() < indicesBufferSize)
             {

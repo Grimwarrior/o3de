@@ -57,6 +57,16 @@ namespace AZ
 
             ScopedValue isInitializing(&m_isInitializing, true, false);
 
+            // A reinit (shader reload) registers again below, so give back the old slot first; otherwise the material system keeps
+            // a raw pointer to this material in it, which it reads every frame after this material is destroyed.
+            if (m_instanceData.m_materialTypeId >= 0)
+            {
+                if (auto instanceHandler = MaterialInstanceHandlerInterface::Get())
+                {
+                    instanceHandler->ReleaseMaterialInstance(m_instanceData);
+                }
+            }
+
             // All of these members must be reset if the material can be reinitialized because of the shader reload notification bus
             m_instanceData = {};
             m_rhiShaderResourceGroup = {};
