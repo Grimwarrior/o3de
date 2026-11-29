@@ -50,6 +50,13 @@ namespace MaterialCanvas
         //! Whether the viewport builds the preview material itself; if so the preview .material isn't written and its job never runs.
         static bool IsInMemoryPreviewMaterialEnabled();
 
+        //! Whether the preview set reads unconnected numeric node inputs from material parameters instead of baking them into the code,
+        //! so editing one of those values reaches the viewport as a property override with no shader rebuild. Production always bakes.
+        static bool IsLiteralPromotionEnabled();
+
+        //! Material type group holding the parameters created for promoted literals.
+        static constexpr const char* PromotedLiteralGroupName = "mcliterals";
+
         //! Whether production output is older than its graph as of the last compile; false when there is no preview to compare with.
         bool IsProductionOutputStale() const override
         {
@@ -93,6 +100,16 @@ namespace MaterialCanvas
         void ClearFingerprintsForCurrentNode();
         void PreprocessTemplatesForCurrentNode();
         void BuildInstructionsForCurrentNode(const GraphModel::ConstNodePtr& currentNode);
+
+        //! Chooses the unconnected numeric input slots whose values the current output set reads from material parameters.
+        void BuildPromotedLiteralTable();
+
+        //! Keeps only the promoted literals the current node's generated code actually references, in a stable order.
+        void CollectUsedPromotedLiterals();
+
+        //! Order independent text of every slot value, compared between compiles to tell whether production lags the graph.
+        AZStd::string BuildSlotValueSignature() const;
+
         //! @deprecated Material SRG members are created by the Material-Pipeline.
         void BuildMaterialSrgForCurrentNode();
         bool BuildMaterialTypeForCurrentNode(const GraphModel::ConstNodePtr& currentNode);
@@ -242,5 +259,22 @@ namespace MaterialCanvas
 
         // Every property value the graph describes, sent over MaterialGraphCompilerNotificationBus when the compile succeeds.
         MaterialGraphCompilerNotifications::PropertyValueList m_materialPropertyValues;
+
+        //! An unconnected input value the preview reads from a material parameter rather than a literal.
+        struct PromotedLiteral
+        {
+            AZStd::string m_memberName; //!< Shader member, material property name and ShaderInput connection name.
+            AZStd::string m_azslType;   //!< float, float2, float3 or float4.
+            AZ::RPI::MaterialPropertyValue m_value; //!< Colors are carried as Vector4 so the material system applies no color transform.
+        };
+
+        // Candidates for the output set being built, keyed by slot; read concurrently while instructions are generated.
+        AZStd::map<GraphModel::ConstSlotPtr, PromotedLiteral> m_promotedLiteralsBySlot;
+
+        // Candidates the current node's generated code references, sorted by member name.
+        AZStd::vector<PromotedLiteral> m_usedPromotedLiterals;
+
+        // Slot values as of the last compile that wrote production output (or that found it current); empty until known.
+        AZStd::string m_productionSlotValueSignature;
     };
 } // namespace MaterialCanvas

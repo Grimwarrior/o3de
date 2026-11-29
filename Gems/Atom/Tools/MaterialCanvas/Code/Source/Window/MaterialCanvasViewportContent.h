@@ -83,11 +83,20 @@ namespace MaterialCanvas
         AZStd::string GetGeneratedFilePath(const AZ::Uuid& documentId, AZStd::string_view extension) const;
 
         //! Builds and assigns the material in process, bypassing FinalStage/MaterialBuilder; false (no change) if inputs aren't ready.
-        bool ApplyInMemoryMaterial(const AZ::Uuid& documentId);
+        //! @deferred is set when the in-memory path is the right one but isn't ready; the caller must then leave the viewport alone
+        //! rather than fall back to the asset system, whose preview shader may not match the material type.
+        bool ApplyInMemoryMaterial(const AZ::Uuid& documentId, bool& deferred);
 
         //! Starts a background job compiling @materialTypeAsset's shaders if none is running; never on the main thread.
+        //! @sourceStamp is GetShaderSourceStamp() for the files being compiled, kept with the result.
         void QueueInMemoryShaderCompile(
-            const AZ::Data::Asset<AZ::RPI::MaterialTypeAsset>& materialTypeAsset, const AZStd::string& materialTypePath);
+            const AZ::Data::Asset<AZ::RPI::MaterialTypeAsset>& materialTypeAsset,
+            const AZStd::string& materialTypePath,
+            AZ::u64 sourceStamp);
+
+        //! Hash of the generated shader sources and material type @documentId's preview is built from, or 0 if none are known.
+        //! Equal stamps mean the in-memory shaders compiled from them still apply, which a value-only edit relies on.
+        AZ::u64 GetShaderSourceStamp(const AZ::Uuid& documentId) const;
 
         //! Milliseconds since the last compile finished, for reporting how long the viewport waited to show a material.
         double MillisecondsSinceCompile() const;
@@ -127,6 +136,19 @@ namespace MaterialCanvas
         //! Compile generation the shaders above belong to; bumped per graph compile so late jobs are discarded.
         AZStd::atomic_uint m_compileGeneration{ 0 };
         AZStd::atomic_uint m_compiledShadersGeneration{ 0 };
+
+        //! GetShaderSourceStamp() of the sources the shaders above were compiled from; guarded by m_compiledShadersMutex.
+        AZ::u64 m_compiledShadersStamp = 0;
+
+        //! Whether every requested shader compiled; a partial set is never applied. Guarded by m_compiledShadersMutex.
+        bool m_compiledShadersComplete = false;
+
+        //! Stamp of the last compile that failed, so it isn't retried until the sources change. Guarded by m_compiledShadersMutex.
+        AZ::u64 m_failedShadersStamp = 0;
+
+        //! A compile start blanks the object only after a short delay, so a value-only compile (~100 ms) never flickers it.
+        bool m_clearMaterialPending = false;
+        AZStd::chrono::steady_clock::time_point m_clearMaterialDeadline;
 
         //! Set while a compile job is running, so a burst of catalog notifications starts one job rather than one per notification.
         AZStd::atomic_bool m_shaderCompileInFlight{ false };

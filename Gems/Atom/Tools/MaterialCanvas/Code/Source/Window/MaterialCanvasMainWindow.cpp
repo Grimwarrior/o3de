@@ -410,6 +410,16 @@ namespace MaterialCanvas
                   "unaffected: this only changes how the viewport gets its preview.").toUtf8().constData(),
                   false),
               AtomToolsFramework::CreateSettingsPropertyValue(
+                  "/O3DE/Atom/MaterialCanvas/PromoteLiteralsToPreviewParameters",
+                  tr("Live Node Input Values").toUtf8().constData(),
+                  tr("Values typed into unconnected node inputs (numbers, vectors and colors) are normally written into the shader "
+                  "code, so changing one rebuilds the shader.\n\nWith this enabled, the preview reads those values from hidden "
+                  "material parameters instead, and changing one updates the viewport straight away without a shader rebuild. Adding, "
+                  "removing or reconnecting nodes still rebuilds.\n\nOnly the preview is affected: production output still writes "
+                  "the values into the shader. Integer and bool inputs are left as they are, since they often select code paths.\n\n"
+                  "Requires the preview-only material pipeline.").toUtf8().constData(),
+                  true),
+              AtomToolsFramework::CreateSettingsPropertyValue(
                   "/O3DE/Atom/MaterialCanvas/ProductionMaterialPipelines",
                   tr("Production Material Pipelines").toUtf8().constData(),
                   tr("Comma separated list of material pipelines the production material type is built through. Leave this empty to use "

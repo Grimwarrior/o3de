@@ -31,7 +31,10 @@
 #include <AtomToolsFramework/Graph/GraphDocumentRequestBus.h>
 #include <AtomToolsFramework/Util/Util.h>
 #include <AzCore/Asset/AssetManagerBus.h>
+#include <AzCore/Utils/Utils.h>
+#include <AzCore/std/hash.h>
 #include <AzCore/std/parallel/scoped_lock.h>
+#include <AzCore/std/sort.h>
 #include <AzFramework/Components/NonUniformScaleComponent.h>
 #include <AzFramework/Components/TransformComponent.h>
 #include <Atom/RPI.Public/Material/Material.h>
@@ -193,8 +196,92 @@ namespace MaterialCanvas
             AtomToolsFramework::GetSettingsValue("/O3DE/Atom/MaterialCanvas/Viewport/ClearMaterialOnCompileGraphStarted", true))
         {
             // Blank the object but keep tracking the document, so a compile that never completes (o3de/o3de#19642) can still recover.
-            ClearMaterial();
+            // Delayed: a value-only compile finishes first and keeps the picture, instead of flickering on every tweak.
+            const AZ::u64 clearDelayMs =
+                AtomToolsFramework::GetSettingsValue("/O3DE/Atom/MaterialCanvas/Viewport/ClearMaterialDelayMs", (AZ::u64)250);
+            if (clearDelayMs == 0)
+            {
+                ClearMaterial();
+            }
+            else
+            {
+                m_clearMaterialPending = true;
+                m_clearMaterialDeadline = AZStd::chrono::steady_clock::now() + AZStd::chrono::milliseconds(clearDelayMs);
+            }
         }
+    }
+
+    AZ::u64 MaterialCanvasViewportContent::GetShaderSourceStamp(const AZ::Uuid& documentId) const
+    {
+        AZStd::vector<AZStd::string> generatedFiles;
+        AtomToolsFramework::GraphDocumentRequestBus::EventResult(
+            generatedFiles, documentId, &AtomToolsFramework::GraphDocumentRequestBus::Events::GetGeneratedFilePaths);
+
+        // The files the shaders are compiled from, plus the material type, whose properties lay out MaterialParameters.
+        const auto isShaderSource = [](const AZStd::string& path)
+        {
+            return path.ends_with(".azsli") || path.ends_with(".azsl") || path.ends_with(".shader") || path.ends_with(".materialtype");
+        };
+
+        // The viewport compiles the preview set when there is one, as GetGeneratedFilePath picks it.
+        const bool hasPreviewFiles = AZStd::any_of(
+            generatedFiles.begin(),
+            generatedFiles.end(),
+            [](const AZStd::string& path)
+            {
+                return MaterialGraphCompiler::IsPreviewOutputPath(path);
+            });
+
+        AZStd::vector<AZStd::string> sourceFiles;
+        for (const auto& generatedFile : generatedFiles)
+        {
+            if (isShaderSource(generatedFile) && (!hasPreviewFiles || MaterialGraphCompiler::IsPreviewOutputPath(generatedFile)))
+            {
+                sourceFiles.push_back(generatedFile);
+            }
+        }
+
+        if (sourceFiles.empty())
+        {
+            return 0;
+        }
+
+        // The Asset Processor's pipeline stage writes the MaterialParameters struct and the material type it describes. Shaders are
+        // only interchangeable with a material type built from the same struct, or the GPU reads parameters at the wrong offsets.
+        const AZStd::string materialTypePath = GetGeneratedFilePath(documentId, ".materialtype");
+        if (!materialTypePath.empty())
+        {
+            const AZStd::string intermediateMaterialTypePath =
+                AZ::RPI::MaterialUtils::PredictIntermediateMaterialTypeSourcePath(materialTypePath);
+            if (intermediateMaterialTypePath.empty())
+            {
+                return 0;
+            }
+
+            AZ::IO::Path parametersPath(intermediateMaterialTypePath);
+            parametersPath.ReplaceFilename(AZ::IO::PathView(
+                AZStd::string::format("%.*s_parameters.azsli", AZ_STRING_ARG(AZ::IO::PathView(materialTypePath).Stem().Native()))));
+
+            sourceFiles.push_back(intermediateMaterialTypePath);
+            sourceFiles.push_back(parametersPath.String());
+        }
+
+        // Content, not modification times: two edits in the same timestamp tick must not look alike.
+        AZStd::sort(sourceFiles.begin(), sourceFiles.end());
+        size_t stamp = 0;
+        for (const auto& sourceFile : sourceFiles)
+        {
+            const auto content = AZ::Utils::ReadFile<AZStd::string>(sourceFile);
+            if (!content.IsSuccess())
+            {
+                return 0;
+            }
+            AZStd::hash_combine(stamp, sourceFile);
+            AZStd::hash_combine(stamp, content.GetValue());
+        }
+
+        // Zero means unknown, so a real hash of zero is nudged off it.
+        return stamp != 0 ? static_cast<AZ::u64>(stamp) : 1;
     }
 
     double MaterialCanvasViewportContent::MillisecondsSinceCompile() const
@@ -212,7 +299,8 @@ namespace MaterialCanvas
         // Start compiling now, under the ~600 ms Asset Processor wait, using the shaders of the material type already on screen.
         if (m_appliedMaterialTypeAsset)
         {
-            QueueInMemoryShaderCompile(m_appliedMaterialTypeAsset, GetGeneratedFilePath(documentId, ".materialtype"));
+            QueueInMemoryShaderCompile(
+                m_appliedMaterialTypeAsset, GetGeneratedFilePath(documentId, ".materialtype"), GetShaderSourceStamp(documentId));
         }
     }
 
@@ -223,6 +311,26 @@ namespace MaterialCanvas
         if (m_lastOpenedDocumentId != documentId)
         {
             return;
+        }
+
+        // Keep the picture if this edit left the shader sources alone (a value edit); otherwise blank now, as the setting asks.
+        if (m_clearMaterialPending)
+        {
+            m_clearMaterialPending = false;
+
+            // Read outside the lock: the stamp reads files, and the compile job takes the same lock to publish.
+            const AZ::u64 currentStamp = GetShaderSourceStamp(documentId);
+            bool shaderSourcesUnchanged = false;
+            {
+                AZStd::scoped_lock lock(m_compiledShadersMutex);
+                shaderSourcesUnchanged =
+                    m_compiledShadersComplete && m_compiledShadersStamp != 0 && m_compiledShadersStamp == currentStamp;
+            }
+
+            if (!shaderSourcesUnchanged)
+            {
+                ClearMaterial();
+            }
         }
 
         // Defer while this edit's shader is still compiling; the job queues an apply when it finishes.
@@ -236,6 +344,11 @@ namespace MaterialCanvas
 
     void MaterialCanvasViewportContent::OnCompileGraphFailed(const AZ::Uuid& documentId)
     {
+        if (m_lastOpenedDocumentId == documentId)
+        {
+            m_clearMaterialPending = false;
+        }
+
         if (m_lastOpenedDocumentId == documentId &&
             AtomToolsFramework::GetSettingsValue("/O3DE/Atom/MaterialCanvas/Viewport/ClearMaterialOnCompileGraphFailed", true))
         {
@@ -348,10 +461,22 @@ namespace MaterialCanvas
         m_appliedMaterialTypeAssetId = GetGeneratedAssetId(documentId, ".materialtype");
 
         // Build the material in process if enabled, skipping FinalStage/MaterialBuilder; any failure falls through to the wait below.
-        if (ApplyInMemoryMaterial(documentId))
+        bool deferred = false;
+        if (ApplyInMemoryMaterial(documentId, deferred))
         {
             AZ_TracePrintf(
                 "MaterialCanvas", "Preview material applied from memory, %.0f ms after the compile finished.\n",
+                MillisecondsSinceCompile());
+            return;
+        }
+
+        // The asset system's preview shader isn't rebuilt when the graph's code or parameter struct changes (the preview templates skip
+        // include dependencies), so pairing it with the current material type can read parameters at the wrong offsets and hang the
+        // GPU. Keep what is on screen until shaders compiled here match; the compile job or a catalog update applies again.
+        if (deferred)
+        {
+            AZ_TracePrintf(
+                "MaterialCanvas", "Preview waiting for in-process shaders that match the material type, %.0f ms after the compile.\n",
                 MillisecondsSinceCompile());
             return;
         }
@@ -378,7 +503,7 @@ namespace MaterialCanvas
     }
 
     void MaterialCanvasViewportContent::QueueInMemoryShaderCompile(
-        const AZ::Data::Asset<AZ::RPI::MaterialTypeAsset>& materialTypeAsset, const AZStd::string& materialTypePath)
+        const AZ::Data::Asset<AZ::RPI::MaterialTypeAsset>& materialTypeAsset, const AZStd::string& materialTypePath, AZ::u64 sourceStamp)
     {
         if (m_shaderCompileInFlight.exchange(true))
         {
@@ -397,7 +522,7 @@ namespace MaterialCanvas
         const unsigned int generation = m_compileGeneration.load();
 
         auto* compileJob = AZ::CreateJobFunction(
-            [this, requests, generation]()
+            [this, requests, generation, sourceStamp]()
             {
                 auto compiled = CompileInMemoryShaders(requests);
 
@@ -428,12 +553,16 @@ namespace MaterialCanvas
                 }
                 {
                     AZStd::scoped_lock lock(m_compiledShadersMutex);
-                    // Discard silently if the graph moved on; showing a shader for a stale edit is worse than being late.
-                    if (generation == m_compileGeneration.load())
-                    {
-                        m_compiledShaders = AZStd::move(compiled);
-                        m_compiledShadersGeneration = generation;
-                    }
+                    // Kept even if the graph moved on: ApplyInMemoryMaterial uses it only while its source stamp still matches, so
+                    // a value-only edit made during the compile doesn't throw the result away.
+                    const bool complete = !compiled.empty() && compiled.size() == requests.size();
+                    m_compiledShaders = AZStd::move(compiled);
+                    m_compiledShadersGeneration = generation;
+                    m_compiledShadersStamp = sourceStamp;
+                    m_compiledShadersComplete = complete;
+
+                    // Not retried until the sources or the Asset Processor's struct change, or a broken graph recompiles forever.
+                    m_failedShadersStamp = complete ? 0 : sourceStamp;
                 }
 
                 m_shaderCompileInFlight = false;
@@ -474,8 +603,9 @@ namespace MaterialCanvas
         return {};
     }
 
-    bool MaterialCanvasViewportContent::ApplyInMemoryMaterial(const AZ::Uuid& documentId)
+    bool MaterialCanvasViewportContent::ApplyInMemoryMaterial(const AZ::Uuid& documentId, bool& deferred)
     {
+        deferred = false;
         if (!MaterialGraphCompiler::IsInMemoryPreviewMaterialEnabled())
         {
             return false;
@@ -502,6 +632,7 @@ namespace MaterialCanvas
                     "MaterialCanvas",
                     "In-memory preview declined at %.0f ms: the intermediate material type is from a previous edit.\n",
                     MillisecondsSinceCompile());
+                deferred = true;
                 return false;
             }
         }
@@ -514,6 +645,39 @@ namespace MaterialCanvas
                 "MaterialCanvas",
                 "In-memory preview declined at %.0f ms: the intermediate material type or its shaders are not ready.\n",
                 MillisecondsSinceCompile());
+            deferred = true;
+            return false;
+        }
+
+        // Shaders compiled from identical sources, including the Asset Processor's struct, still fit whatever compiles happened since
+        // (value edits rewrite no source). A partial result is never used: the missing shaders would be the asset system's stale ones.
+        const AZ::u64 currentStamp = GetShaderSourceStamp(documentId);
+
+        bool compiledShadersMatch = false;
+        bool compileFailedForTheseSources = false;
+        {
+            AZStd::scoped_lock lock(m_compiledShadersMutex);
+            compiledShadersMatch = currentStamp != 0 && m_compiledShadersStamp == currentStamp && m_compiledShadersComplete;
+            compileFailedForTheseSources = currentStamp != 0 && m_failedShadersStamp == currentStamp;
+        }
+
+        if (!compiledShadersMatch)
+        {
+            if (compileFailedForTheseSources)
+            {
+                AZ_TracePrintf(
+                    "MaterialCanvas",
+                    "In-memory preview declined: these shader sources failed to compile; waiting for the graph or the Asset Processor "
+                    "to change them.\n");
+            }
+            else
+            {
+                // Remembered so OnCompileGraphProcessing can start the next compile from it; the job queues another apply when done.
+                m_appliedMaterialTypeAsset = materialTypeAsset;
+                QueueInMemoryShaderCompile(materialTypeAsset, materialTypePath, currentStamp);
+            }
+
+            deferred = true;
             return false;
         }
 
@@ -523,28 +687,17 @@ namespace MaterialCanvas
         size_t replacedShaderCount = 0;
         {
             AZStd::scoped_lock lock(m_compiledShadersMutex);
-            if (m_compiledShadersGeneration == m_compileGeneration.load())
+            for (const auto& [replacedAssetId, compiledShaderAsset] : m_compiledShaders)
             {
-                for (const auto& [replacedAssetId, compiledShaderAsset] : m_compiledShaders)
-                {
-                    // Same call as the reload path; replaces every reference with this id, which the clone kept.
-                    materialTypeAsset->ReinitializeAsset(compiledShaderAsset);
-                    ++replacedShaderCount;
-                }
+                // Same call as the reload path; replaces every reference with this id, which the clone kept.
+                materialTypeAsset->ReinitializeAsset(compiledShaderAsset);
+                ++replacedShaderCount;
             }
         }
 
-        if (replacedShaderCount > 0)
-        {
-            AZ_TracePrintf(
-                "MaterialCanvas", "Preview using %zu shader(s) compiled in process, %.0f ms after the compile finished.\n",
-                replacedShaderCount, MillisecondsSinceCompile());
-        }
-        else
-        {
-            // Nothing compiled yet: start now and show the AP's shaders meanwhile; the job queues another apply when done.
-            QueueInMemoryShaderCompile(materialTypeAsset, materialTypePath);
-        }
+        AZ_TracePrintf(
+            "MaterialCanvas", "Preview using %zu shader(s) compiled in process, %.0f ms after the compile finished.\n",
+            replacedShaderCount, MillisecondsSinceCompile());
 
         // The graph's current values live in the material (the type has placeholders), so set them on this asset.
         MaterialGraphCompilerNotifications::PropertyValueList propertyValues;
@@ -593,14 +746,17 @@ namespace MaterialCanvas
         }
 
         AZ::Data::Asset<AZ::RPI::MaterialAsset> materialAsset;
+        // Failures past this point would otherwise fall back to the asset system's shaders, which may not match; keep the screen.
         if (!materialAssetCreator.End(materialAsset) || !materialAsset)
         {
+            deferred = true;
             return false;
         }
 
         const AZ::Data::Instance<AZ::RPI::Material> materialInstance = AZ::RPI::Material::Create(materialAsset);
         if (!materialInstance)
         {
+            deferred = true;
             return false;
         }
 
@@ -744,6 +900,13 @@ namespace MaterialCanvas
     void MaterialCanvasViewportContent::OnSystemTick()
     {
         const auto now = AZStd::chrono::steady_clock::now();
+
+        // The compile is taking long enough to be a real rebuild, so blank the object as OnCompileGraphStarted deferred.
+        if (m_clearMaterialPending && now >= m_clearMaterialDeadline)
+        {
+            m_clearMaterialPending = false;
+            ClearMaterial();
+        }
 
         // Cheap (overrides on an existing instance), so apply immediately without the debounce.
         if (m_applyMaterialPropertyValuesQueued.exchange(false))

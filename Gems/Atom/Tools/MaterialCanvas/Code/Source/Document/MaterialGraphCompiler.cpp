@@ -153,39 +153,63 @@ namespace MaterialCanvas
                 return FinishCompile(State::Canceled);
             }
 
-            // Perform an initial pass over all template files, injecting include files, class definitions, function definitions, simple
-            // things that don't require much processing.
-            PreprocessTemplatesForCurrentNode();
-
-            // The next phase injects shader code instructions assembled by traversing the graph from each of the input slots on the current
-            // node. The O3DE_GENERATED_INSTRUCTIONS_BEGIN marker will be followed by a list of input slot names corresponding to required
-            // variables in the shader. Instructions will only be generated for the current node and nodes connected to the specified
-            // inputs. This will allow multiple O3DE_GENERATED_INSTRUCTIONS blocks with different inputs to be specified in multiple
-            // locations across multiple files from a single graph.
-
-            // This will also keep track of nodes with instructions and data that contribute to the final shader code. The list of
-            // contributing nodes will be used to exclude unused material inputs from generated SRGs and material types.
-            BuildInstructionsForCurrentNode(currentNode);
-            if (IsCancelRequested())
+            // Promoted literals make the preview's code differ from production's, so each set then splices its own buffers. Otherwise
+            // the sets are identical and the second reuses the first's.
+            const auto outputSets = GetOutputSetsForThisCompile();
+            const bool outputSetsDiffer = outputSets.size() > 1 && IsLiteralPromotionEnabled();
+            for (size_t outputSetIndex = 0; outputSetIndex < outputSets.size(); ++outputSetIndex)
             {
-                return FinishCompile(State::Canceled);
-            }
+                // Read while splicing: the literal table and the material type builder both depend on which set this is.
+                m_currentOutputSet = outputSets[outputSetIndex];
 
-            // At this point, all of the instructions have been generated for all of the template files used by this node. We now also have
-            // a complete list of all nodes that contributed instructions to the final shader code across all of the files. Now, we can
-            // safely generate the material SRG and material type that only contain variables referenced in the shaders. Without tracking
-            // this, all variables would be included in the SRG and material type. The shader compiler would eliminate unused variables from
-            // the compiled shader code. The material type would fail to build if it referenced any of the eliminated variables.
+                if (outputSetIndex == 0 || outputSetsDiffer)
+                {
+                    // The first set uses the templates loaded above; a later one needs unspliced copies to start from.
+                    if (outputSetIndex > 0 && !LoadTemplatesForCurrentNode())
+                    {
+                        return FinishCompile(State::Failed);
+                    }
 
-            // Note: The pipeline based output nodes (Standard PBR) read the MaterialParameters struct, which is generated automatically from
-            // the material properties with a shaderInput connection, and have no O3DE_GENERATED_MATERIAL_SRG block. Output nodes whose
-            // shaders declare their own MaterialSrg (the Particle Ribbon node) put that block in the SRG and get the members here.
-            BuildMaterialSrgForCurrentNode();
+                    // Perform an initial pass over all template files, injecting include files, class definitions, function
+                    // definitions, simple things that don't require much processing.
+                    PreprocessTemplatesForCurrentNode();
 
-            // Write every output set this compile owes, reusing the already spliced template buffers.
-            for (const OutputSet outputSet : GetOutputSetsForThisCompile())
-            {
-                if (!ExportOutputSetForCurrentNode(currentNode, outputSet))
+                    // Decide which literals this set reads from material parameters before any SLOTVALUE is substituted.
+                    BuildPromotedLiteralTable();
+
+                    // The next phase injects shader code instructions assembled by traversing the graph from each of the input slots on
+                    // the current node. The O3DE_GENERATED_INSTRUCTIONS_BEGIN marker will be followed by a list of input slot names
+                    // corresponding to required variables in the shader. Instructions will only be generated for the current node and
+                    // nodes connected to the specified inputs. This will allow multiple O3DE_GENERATED_INSTRUCTIONS blocks with different
+                    // inputs to be specified in multiple locations across multiple files from a single graph.
+
+                    // This will also keep track of nodes with instructions and data that contribute to the final shader code. The list
+                    // of contributing nodes will be used to exclude unused material inputs from generated SRGs and material types.
+                    BuildInstructionsForCurrentNode(currentNode);
+                    if (IsCancelRequested())
+                    {
+                        return FinishCompile(State::Canceled);
+                    }
+
+                    // Only literals that made it into the code become parameters; an unreferenced one would be stripped by the
+                    // shader compiler and then fail the material type build.
+                    CollectUsedPromotedLiterals();
+
+                    // At this point, all of the instructions have been generated for all of the template files used by this node. We
+                    // now also have a complete list of all nodes that contributed instructions to the final shader code across all of
+                    // the files. Now, we can safely generate the material SRG and material type that only contain variables referenced
+                    // in the shaders. Without tracking this, all variables would be included in the SRG and material type. The shader
+                    // compiler would eliminate unused variables from the compiled shader code. The material type would fail to build if
+                    // it referenced any of the eliminated variables.
+
+                    // Note: The pipeline based output nodes (Standard PBR) read the MaterialParameters struct, which is generated
+                    // automatically from the material properties with a shaderInput connection, and have no
+                    // O3DE_GENERATED_MATERIAL_SRG block. Output nodes whose shaders declare their own MaterialSrg (the Particle Ribbon
+                    // node) put that block in the SRG and get the members here.
+                    BuildMaterialSrgForCurrentNode();
+                }
+
+                if (!ExportOutputSetForCurrentNode(currentNode, outputSets[outputSetIndex]))
                 {
                     return FinishCompile(State::Failed);
                 }
@@ -199,6 +223,28 @@ namespace MaterialCanvas
 
             // Increment the template node counter in case we encounter another template node and need to uniquely identify it.
             ++m_templateNodeCount;
+        }
+
+        // A value-only edit writes no preview file, so the mtime comparison can't see it; compare the values themselves instead.
+        if (IsPreviewOutputEnabled())
+        {
+            const AZStd::string slotValueSignature = BuildSlotValueSignature();
+            if (IsProductionOutputRequested())
+            {
+                m_productionSlotValueSignature = slotValueSignature;
+            }
+            else if (m_productionSlotValueSignature.empty())
+            {
+                // First compile of the session: if production looked current by mtime, it was built from the graph as loaded.
+                if (!m_productionOutputStale)
+                {
+                    m_productionSlotValueSignature = slotValueSignature;
+                }
+            }
+            else if (slotValueSignature != m_productionSlotValueSignature)
+            {
+                m_productionOutputStale = true;
+            }
         }
 
         // Only wait on the AP if something was written that the viewport can't apply itself (value-only changes are applied directly).
@@ -560,6 +606,230 @@ namespace MaterialCanvas
         AtomToolsFramework::SortNodesInExecutionOrder(m_instructionNodesForCurrentNode);
     }
 
+    void MaterialGraphCompiler::BuildPromotedLiteralTable()
+    {
+        m_promotedLiteralsBySlot.clear();
+        m_usedPromotedLiterals.clear();
+
+        if (m_currentOutputSet != OutputSet::Preview || !IsLiteralPromotionEnabled())
+        {
+            return;
+        }
+
+        AZStd::unordered_set<AZStd::string> memberNames;
+        for (const auto& node : GetAllNodesInExecutionOrder())
+        {
+            const auto dynamicNode = azrtti_cast<const AtomToolsFramework::DynamicNode*>(node.get());
+            if (!dynamicNode || IsRerouteNode(node))
+            {
+                continue;
+            }
+
+            const auto& inputSlotConfigs = dynamicNode->GetConfig().m_inputSlots;
+            for (const auto& slotPair : node->GetSlots())
+            {
+                const auto& slot = slotPair.second;
+                if (slot->GetSlotDirection() != GraphModel::SlotDirection::Input || !slot->GetConnections().empty())
+                {
+                    continue;
+                }
+
+                // Input slots only: property slots hold node configuration (enums, names, color spaces), not tweakable values.
+                const auto slotConfig = AZStd::find_if(
+                    inputSlotConfigs.begin(),
+                    inputSlotConfigs.end(),
+                    [&slot](const AtomToolsFramework::DynamicNodeSlotConfig& config)
+                    {
+                        return config.m_name == slot->GetName();
+                    });
+                if (slotConfig == inputSlotConfigs.end())
+                {
+                    continue;
+                }
+
+                // A slot that already describes a material property is handled by that path.
+                const bool hasMaterialPropertySettings = AZStd::any_of(
+                    slotConfig->m_settings.begin(),
+                    slotConfig->m_settings.end(),
+                    [](const auto& setting)
+                    {
+                        return setting.first.starts_with("materialProperty");
+                    });
+                if (hasMaterialPropertySettings)
+                {
+                    continue;
+                }
+
+                // Float vectors only. Integers and bools often select code paths or loop counts, which want a compile time constant.
+                PromotedLiteral literal;
+                const AZStd::any slotValue = GetValueFromSlot(slot);
+                if (const auto v = AZStd::any_cast<const float>(&slotValue))
+                {
+                    literal.m_azslType = "float";
+                    literal.m_value = *v;
+                }
+                else if (const auto v2 = AZStd::any_cast<const AZ::Vector2>(&slotValue))
+                {
+                    literal.m_azslType = "float2";
+                    literal.m_value = *v2;
+                }
+                else if (const auto v3 = AZStd::any_cast<const AZ::Vector3>(&slotValue))
+                {
+                    literal.m_azslType = "float3";
+                    literal.m_value = *v3;
+                }
+                else if (const auto v4 = AZStd::any_cast<const AZ::Vector4>(&slotValue))
+                {
+                    literal.m_azslType = "float4";
+                    literal.m_value = *v4;
+                }
+                else if (const auto c = AZStd::any_cast<const AZ::Color>(&slotValue))
+                {
+                    // As Vector4, because a Color property is converted to ACEScg on its way into the shader and the literal is not.
+                    literal.m_azslType = "float4";
+                    literal.m_value = AZ::Vector4(c->GetR(), c->GetG(), c->GetB(), c->GetA());
+                }
+                else
+                {
+                    continue;
+                }
+
+                // Built from the node symbol rather than GetSymbolNameFromSlot, which returns the bare slot name for some slots.
+                const AZStd::string slotSymbol = slot->SupportsExtendability()
+                    ? AZStd::string::format("%s_%s_%d", GetSymbolNameFromNode(node).c_str(), slot->GetName().c_str(), slot->GetSlotSubId())
+                    : AZStd::string::format("%s_%s", GetSymbolNameFromNode(node).c_str(), slot->GetName().c_str());
+                literal.m_memberName = "mcliteral_" + AtomToolsFramework::GetSymbolNameFromText(slotSymbol);
+
+                // Two slots sanitizing to one name: the second keeps its literal rather than sharing a parameter.
+                if (!memberNames.insert(literal.m_memberName).second)
+                {
+                    continue;
+                }
+
+                m_promotedLiteralsBySlot.emplace(slot, AZStd::move(literal));
+            }
+        }
+    }
+
+    void MaterialGraphCompiler::CollectUsedPromotedLiterals()
+    {
+        m_usedPromotedLiterals.clear();
+        if (m_promotedLiteralsBySlot.empty())
+        {
+            return;
+        }
+
+        static constexpr AZStd::string_view MemberPrefix = "mcliteral_";
+        const auto isIdentifierChar = [](char ch)
+        {
+            return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_';
+        };
+
+        AZStd::unordered_set<AZStd::string> referencedMembers;
+        for (const auto& templateFileData : m_templateFileDataVecForCurrentNode)
+        {
+            for (const auto& line : templateFileData.GetLines())
+            {
+                for (size_t start = line.find(MemberPrefix); start != AZStd::string::npos; start = line.find(MemberPrefix, start))
+                {
+                    size_t end = start;
+                    while (end < line.size() && isIdentifierChar(line[end]))
+                    {
+                        ++end;
+                    }
+                    referencedMembers.insert(line.substr(start, end - start));
+                    start = end;
+                }
+            }
+        }
+
+        for (const auto& [slot, literal] : m_promotedLiteralsBySlot)
+        {
+            if (referencedMembers.contains(literal.m_memberName))
+            {
+                m_usedPromotedLiterals.push_back(literal);
+            }
+        }
+
+        AZStd::sort(
+            m_usedPromotedLiterals.begin(),
+            m_usedPromotedLiterals.end(),
+            [](const PromotedLiteral& lhs, const PromotedLiteral& rhs)
+            {
+                return lhs.m_memberName < rhs.m_memberName;
+            });
+    }
+
+    AZStd::string MaterialGraphCompiler::BuildSlotValueSignature() const
+    {
+        const auto valueToText = [](const AZStd::any& value) -> AZStd::string
+        {
+            if (const auto v = AZStd::any_cast<const float>(&value))
+            {
+                return AZStd::string::format("%.9g", *v);
+            }
+            if (const auto v = AZStd::any_cast<const int>(&value))
+            {
+                return AZStd::string::format("%d", *v);
+            }
+            if (const auto v = AZStd::any_cast<const unsigned int>(&value))
+            {
+                return AZStd::string::format("%u", *v);
+            }
+            if (const auto v = AZStd::any_cast<const bool>(&value))
+            {
+                return *v ? "true" : "false";
+            }
+            if (const auto v = AZStd::any_cast<const AZ::Vector2>(&value))
+            {
+                return AZStd::string::format("%.9g %.9g", v->GetX(), v->GetY());
+            }
+            if (const auto v = AZStd::any_cast<const AZ::Vector3>(&value))
+            {
+                return AZStd::string::format("%.9g %.9g %.9g", v->GetX(), v->GetY(), v->GetZ());
+            }
+            if (const auto v = AZStd::any_cast<const AZ::Vector4>(&value))
+            {
+                return AZStd::string::format("%.9g %.9g %.9g %.9g", v->GetX(), v->GetY(), v->GetZ(), v->GetW());
+            }
+            if (const auto v = AZStd::any_cast<const AZ::Color>(&value))
+            {
+                return AZStd::string::format("%.9g %.9g %.9g %.9g", v->GetR(), v->GetG(), v->GetB(), v->GetA());
+            }
+            if (const auto v = AZStd::any_cast<const AZStd::string>(&value))
+            {
+                return *v;
+            }
+            if (const auto v = AZStd::any_cast<const AZ::Data::Asset<AZ::RPI::StreamingImageAsset>>(&value))
+            {
+                return v->GetId().ToString<AZStd::string>();
+            }
+            // Structural types (samplers, matrices) change the generated files, which the mtime comparison already catches.
+            return {};
+        };
+
+        AZStd::vector<AZStd::string> entries;
+        for (const auto& node : GetAllNodesInExecutionOrder())
+        {
+            for (const auto& slotPair : node->GetSlots())
+            {
+                const auto& slot = slotPair.second;
+                entries.push_back(AZStd::string::format(
+                    "%u.%s.%d=%s", node->GetId(), slot->GetName().c_str(), slot->GetSlotSubId(), valueToText(slot->GetValue()).c_str()));
+            }
+        }
+
+        AZStd::sort(entries.begin(), entries.end());
+
+        AZStd::string signature;
+        for (const auto& entry : entries)
+        {
+            signature += entry;
+            signature += '\n';
+        }
+        return signature;
+    }
+
     void MaterialGraphCompiler::BuildMaterialSrgForCurrentNode()
     {
         AZ::parallel_for_each(
@@ -677,6 +947,13 @@ namespace MaterialCanvas
     {
         return IsPreviewOutputEnabled() &&
             AtomToolsFramework::GetSettingsValue<bool>("/O3DE/Atom/MaterialCanvas/EnableInMemoryPreviewMaterial", false);
+    }
+
+    bool MaterialGraphCompiler::IsLiteralPromotionEnabled()
+    {
+        // Only the preview set is ever promoted, so without one there is nothing to do.
+        return IsPreviewOutputEnabled() &&
+            AtomToolsFramework::GetSettingsValue<bool>("/O3DE/Atom/MaterialCanvas/PromoteLiteralsToPreviewParameters", true);
     }
 
     bool MaterialGraphCompiler::IsPreviewOutputPath(AZStd::string_view path)
@@ -1125,6 +1402,12 @@ namespace MaterialCanvas
             }
         }
 
+        // A promoted literal reads its value from the material parameters, so editing it needs no shader rebuild.
+        if (const auto promoted = m_promotedLiteralsBySlot.find(slot); promoted != m_promotedLiteralsBySlot.end())
+        {
+            return "params." + promoted->second.m_memberName;
+        }
+
         // If the slot's embedded value is being used then generate shader code to represent it. More generic options will be explored to
         // clean this code up, possibly storing numeric values in a two-dimensional floating point array with the layout corresponding to
         // most vector and matrix types.
@@ -1523,6 +1806,13 @@ namespace MaterialCanvas
             }
         }
 
+        // Promoted literals are read as params.member, which shaders with their own SRG turn into MaterialSrg::member.
+        for (const auto& literal : m_usedPromotedLiterals)
+        {
+            materialPropertySrgMember.push_back(
+                AZStd::string::format("%s %s;", literal.m_azslType.c_str(), literal.m_memberName.c_str()));
+        }
+
         return materialPropertySrgMember;
     }
 
@@ -1834,6 +2124,60 @@ namespace MaterialCanvas
                         property->m_outputConnections.emplace_back(
                             AZ::RPI::MaterialPropertyOutputType::InternalProperty, materialPropertyConnectionName);
                     }
+                }
+            }
+        }
+
+        // Promoted literals become ShaderInput properties like a material input node's, with the value moved into the material.
+        if (!m_usedPromotedLiterals.empty())
+        {
+            auto propertyGroup = materialTypeSourceData.FindPropertyGroup(PromotedLiteralGroupName);
+            if (!propertyGroup)
+            {
+                propertyGroup = materialTypeSourceData.AddPropertyGroup(PromotedLiteralGroupName);
+                if (!propertyGroup)
+                {
+                    AZ_Error(
+                        "MaterialGraphCompiler",
+                        false,
+                        "Material property group '%s' could not be added for template '%s'.",
+                        PromotedLiteralGroupName,
+                        templateOutputPath.c_str());
+                    return false;
+                }
+
+                propertyGroup->SetDisplayName("Material Canvas Literals");
+                propertyGroup->SetDescription("Preview only: unconnected node input values, so editing them needs no shader rebuild.");
+            }
+
+            for (const auto& literal : m_usedPromotedLiterals)
+            {
+                auto property = propertyGroup->AddProperty(literal.m_memberName);
+                if (!property)
+                {
+                    AZ_Error(
+                        "MaterialGraphCompiler",
+                        false,
+                        "Material property '%s' could not be added to group '%s' for template '%s'.",
+                        literal.m_memberName.c_str(),
+                        PromotedLiteralGroupName,
+                        templateOutputPath.c_str());
+                    return false;
+                }
+
+                property->m_displayName = literal.m_memberName;
+                property->m_description = literal.m_memberName;
+                property->m_value = literal.m_value;
+                property->m_dataType = GetMaterialPropertyDataTypeFromValue(property->m_value, false);
+                property->m_outputConnections.emplace_back(AZ::RPI::MaterialPropertyOutputType::ShaderInput, literal.m_memberName);
+
+                // A placeholder default keeps the material type unchanged as the value moves, as for material inputs above.
+                ResetMaterialPropertyValueToTypeDefault(property->m_value);
+                if (IsViewportOutputSet())
+                {
+                    m_materialPropertyValues.emplace_back(
+                        AZ::Name(AZStd::string::format("%s.%s", PromotedLiteralGroupName, literal.m_memberName.c_str())),
+                        literal.m_value);
                 }
             }
         }
