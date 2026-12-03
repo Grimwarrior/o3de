@@ -163,6 +163,7 @@ namespace EMStudio
          * anim graph instances get informed about the changed values.
          */
         void UpdateAttributesForParameterWidgets();
+        void ReleaseParameterEditorFocus();
 
         /**
          * Get the attributes for the given parameter that are influenced by any of the currently selected actor instances

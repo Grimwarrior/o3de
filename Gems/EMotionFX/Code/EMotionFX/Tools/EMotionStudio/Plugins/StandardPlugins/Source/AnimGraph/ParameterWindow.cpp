@@ -33,6 +33,7 @@
 #include <MCore/Source/LogManager.h>
 #include <MCore/Source/ReflectionSerializer.h>
 #include <QAction>
+#include <QApplication>
 #include <QComboBox>
 #include <QContextMenuEvent>
 #include <QHeaderView>
@@ -250,6 +251,8 @@ namespace EMStudio
     ParameterWindow::~ParameterWindow()
     {
         EMotionFX::AnimGraphNotificationBus::Handler::BusDisconnect();
+        // The value editors are destroyed before the tree widget that shows them.
+        ReleaseParameterEditorFocus();
         delete m_parameterCreateEditWidget;
     }
 
@@ -618,6 +621,7 @@ namespace EMStudio
 
         // First clear the parameter widgets array and then the actual tree widget.
         // Don't change the order here as the tree widget clear call calls an on selection changed which uses the parameter widget array.
+        ReleaseParameterEditorFocus();
         m_parameterWidgets.clear();
         m_treeWidget->clear();
 
@@ -832,6 +836,28 @@ namespace EMStudio
                 iterator.second.m_propertyEditor->InvalidateValues();
             }
         }
+    }
+
+    // A value field that has keyboard focus commits its edit when it loses focus, and clearing or destroying the tree widget
+    // moves the focus. The value editors are deleted before the tree widget, so that late commit would write into a deleted
+    // editor, and its attributes may already be gone too (a removed parameter or anim graph instance). Detach the editors
+    // from their attributes and take the focus away while they still exist; the unfinished edit is discarded.
+    void ParameterWindow::ReleaseParameterEditorFocus()
+    {
+        QWidget* focusWidget = QApplication::focusWidget();
+        if (!focusWidget || !m_treeWidget || !m_treeWidget->isAncestorOf(focusWidget))
+        {
+            return;
+        }
+
+        for (auto& parameterWidget : m_parameterWidgets)
+        {
+            if (parameterWidget.second.m_valueParameterEditor)
+            {
+                parameterWidget.second.m_valueParameterEditor->SetAttributes({});
+            }
+        }
+        focusWidget->clearFocus();
     }
 
     void ParameterWindow::OnAddParameter()
