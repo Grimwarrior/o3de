@@ -89,6 +89,12 @@
         real3 GetVertexNormal() { return vertexNormal; }
         real3 GetSpecularF0() { return specularF0; }
         real GetMetallic() { return metallic; }
+        //! Fades the surface's own ambient and specular occlusion out by @amount, for a decal covering it.
+        void FadeOcclusion(real amount)
+        {
+            diffuseAmbientOcclusion = lerp(diffuseAmbientOcclusion, real(1.0), amount);
+            specularOcclusion = lerp(specularOcclusion, real(1.0), amount);
+        }
     };
 
     void SurfaceData_StandardPBR::CalculateRoughnessA()

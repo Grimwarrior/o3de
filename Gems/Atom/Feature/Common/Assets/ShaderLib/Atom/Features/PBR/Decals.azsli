@@ -145,6 +145,10 @@ void ApplyDecal(uint currDecalIndex, inout Surface surface)
         // GetMetallic() -- not every Surface type has a metallic member (hair is dielectric).
         surface.specularF0 = lerp(surface.specularF0, real3(blendedBaseColor.rgb), albedoOpacity * surface.GetMetallic());
 
+        // The decal covers the surface, so the surface's own ambient occlusion (e.g. dark brick joints) must not
+        // show through it. Read through FadeOcclusion() -- not every Surface type stores occlusion.
+        surface.FadeOcclusion(albedoOpacity);
+
         const real normalOpacity = real(baseMap.a) * real(decal.m_normalMapOpacity) * decalAttenuation;
         const real3 normalMapWS = GetWorldSpaceNormal(real2(normalMap), decalRot[2], decalRot[0], decalRot[1], 1.0);
         surface.normal = normalize(lerp(surface.normal, normalMapWS, normalOpacity));

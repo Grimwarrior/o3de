@@ -48,6 +48,7 @@ class Surface
     real3 GetVertexNormal() { return vertexNormal; }
     real3 GetSpecularF0() { return specularF0; }
     real GetMetallic() { return 0.0; }   //!< Hair is dielectric, so it stores no metallic value.
+    void FadeOcclusion(real amount) {}   //!< No occlusion stored; see the other surfaces.
 };
 
 void Surface::CalculateRoughnessA()

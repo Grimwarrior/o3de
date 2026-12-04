@@ -48,6 +48,7 @@ class SurfaceData_BasePBR
     real3 GetVertexNormal() { return vertexNormal; }
     real3 GetSpecularF0() { return specularF0; }
     real GetMetallic() { return metallic; }
+    void FadeOcclusion(real amount) {}   //!< No occlusion stored; see the other surfaces.
 };
 
 void SurfaceData_BasePBR::CalculateRoughnessA()
