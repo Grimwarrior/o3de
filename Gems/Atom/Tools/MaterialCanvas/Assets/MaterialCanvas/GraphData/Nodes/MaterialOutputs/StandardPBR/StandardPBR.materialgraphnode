@@ -169,6 +169,28 @@
                 }
             },
             {
+                "name": "inEnableScreenSpaceDisplacement",
+                "displayName": "Enable Screen Space Displacement",
+                "description": "Write the Displacement Height input to the screen space displacement height buffer. Only has an effect when Displacement Height is connected.",
+                "supportedDataTypeRegex": "bool",
+                "defaultDataType": "bool",
+                "defaultValue": {
+                    "$type": "bool",
+                    "Value": true
+                },
+                "visibleOnNode": false,
+                "editableOnNode": false,
+                "allowNameSubstitution": false,
+                "settings": {
+                    "materialPropertyConnectionName": [
+                        "hasScreenSpaceDisplacement"
+                    ],
+                    "materialPropertyConnectionType": [
+                        "InternalProperty"
+                    ]
+                }
+            },
+            {
                 "name": "inCastShadows",
                 "displayName": "Cast Shadows",
                 "description": "Whether to cast shadows onto other objects.",
@@ -534,6 +556,23 @@
                 "name": "inClearCoatRoughness",
                 "displayName": "Clear Coat Roughness",
                 "description": "Clear Coat Roughness",
+                "supportedDataTypeRegex": "(color|bool|int|uint|float)([1-4])?",
+                "defaultDataType": "float",
+                "defaultValue": {
+                    "$type": "float",
+                    "Value": 0.0
+                },
+                "allowNameSubstitution": false,
+                "settings": {
+                    "instructions": [
+                        "SLOTTYPE SLOTNAME = SLOTVALUE;"
+                    ]
+                }
+            },
+            {
+                "name": "inDisplacementHeight",
+                "displayName": "Displacement Height",
+                "description": "Screen space displacement height in meters along the surface normal (positive raises, negative cuts in). Connecting it builds the screen space displacement height shader for this material type; see the Enable Screen Space Displacement property.",
                 "supportedDataTypeRegex": "(color|bool|int|uint|float)([1-4])?",
                 "defaultDataType": "float",
                 "defaultValue": {

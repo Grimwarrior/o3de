@@ -119,6 +119,37 @@ void EvaluateSurface(VsOutput IN, VsSystemValues SV, PixelGeometryData geoData, 
     CheckClipping((real)inAlpha, (real)inOpacityFactor);
 }
 
+#if MATERIALPIPELINE_SHADER_HAS_SSD_HEIGHT
+// Screen space displacement height in meters along the vertex normal, from the output node's Displacement Height input.
+// Only built when that input is connected (the compiler then sets the "screenSpaceDisplacement" build setting).
+float EvaluateScreenSpaceDisplacementHeight(VsOutput IN, VsSystemValues SV, PixelGeometryData geoData, const MaterialParameters params)
+{
+    const float3 bitangent = cross((float3)IN.normal, (float3)IN.tangent);
+    const float3 O3DE_MC_POSITION = (float3)IN.position;
+    const float3 O3DE_MC_NORMAL = (float3)IN.normal;
+    const float3 O3DE_MC_TANGENT = (float3)IN.tangent;
+    const float3 O3DE_MC_BITANGENT = (float3)bitangent;
+    const float3 O3DE_MC_POSITION_WS = geoData.positionWS;
+    const float3 O3DE_MC_NORMAL_WS = geoData.vertexNormal;
+    const float3 O3DE_MC_TANGENT_WS = geoData.tangents[0];
+    const float3 O3DE_MC_BITANGENT_WS = geoData.bitangents[0];
+#if MATERIAL_USES_VERTEX_LOCALPOSITION
+    const float3 O3DE_MC_LOCAL_POSITION = (float3)IN.localPosition;
+#else
+    const float3 O3DE_MC_LOCAL_POSITION = float3(0.0, 0.0, 0.0);
+#endif
+    #define O3DE_MC_UV(index) geoData.uvs[clamp(index, 0, UvSetCount-1)];
+
+    // O3DE_GENERATED_INSTRUCTIONS_BEGIN: inDisplacementHeight
+    real inDisplacementHeight = 0.0;
+    // O3DE_GENERATED_INSTRUCTIONS_END
+
+    #undef O3DE_MC_UV
+
+    return (float)inDisplacementHeight;
+}
+#endif
+
 #else
 
 #include "MaterialGraphName_DepthVertexEval.azsli"

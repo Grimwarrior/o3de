@@ -65,6 +65,13 @@ option bool o_clearCoat_normal_override_enabled = false;
 #include <Atom/Feature/Common/Assets/Shaders/Materials/StandardPBR/StandardPBR_SurfaceData.azsli>
 
 #elif MATERIALPIPELINE_SHADER_HAS_GEOMETRIC_PIXEL_STAGE
+
+#if MATERIALPIPELINE_SHADER_HAS_SSD_HEIGHT
+// The Displacement Height input may use object-space nodes (e.g. triplanar), like the surface inputs in the pixel stage.
+#ifndef MATERIAL_USES_VERTEX_LOCALPOSITION
+#define MATERIAL_USES_VERTEX_LOCALPOSITION 1
+#endif
+#endif
     
 #include <Atom/Feature/Common/Assets/Shaders/Materials/BasePBR/BasePBR_VertexData.azsli>
 #include <Atom/Feature/Common/Assets/Shaders/Materials/StandardPBR/StandardPBR_PixelGeometryData.azsli>

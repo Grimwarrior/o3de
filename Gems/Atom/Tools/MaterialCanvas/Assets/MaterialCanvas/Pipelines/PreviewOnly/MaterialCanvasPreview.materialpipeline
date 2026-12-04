@@ -94,6 +94,13 @@
                 "name": "hasPerPixelClip",
                 "type": "Bool",
                 "defaultValue": false
+            },
+            {
+                // Set by the StandardPBR output node's Enable Screen Space Displacement property. The preview draws no
+                // screen space displacement; declared so that property has an internal property to connect to here too.
+                "name": "hasScreenSpaceDisplacement",
+                "type": "Bool",
+                "defaultValue": false
             }
         ],
         "functors":

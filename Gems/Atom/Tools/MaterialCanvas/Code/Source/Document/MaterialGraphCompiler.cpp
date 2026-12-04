@@ -1855,6 +1855,14 @@ namespace MaterialCanvas
             materialTypeSourceData.m_buildSettings["positionOffset"] = "Connected";
         }
 
+        // Connecting Displacement Height opts the material type into screen space displacement: the MainPipeline script then
+        // builds its height shader (EvaluateScreenSpaceDisplacementHeight in the Common template). Unconnected costs nothing.
+        const auto displacementHeightSlot = templateNode->GetSlot("inDisplacementHeight");
+        if (displacementHeightSlot && !displacementHeightSlot->GetConnections().empty())
+        {
+            materialTypeSourceData.m_buildSettings["screenSpaceDisplacement"] = "true";
+        }
+
         // Search the graph for nodes defining material input properties that should be added to the material type and material SRG
         for (const auto& inputNode : instructionNodes)
         {
