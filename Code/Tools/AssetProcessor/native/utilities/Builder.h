@@ -8,6 +8,7 @@
 #pragma once
 
 #include <AzCore/std/string/string.h>
+#include <AzCore/std/parallel/atomic.h>
 #include <AzCore/std/parallel/binary_semaphore.h>
 #include <utilities/assetUtils.h>
 #include <AzFramework/Process/ProcessWatcher.h>
@@ -56,6 +57,7 @@ namespace AssetProcessor
     public:
         Builder(const AssetUtilities::QuitListener& quitListener, AZ::Uuid uuid)
             : m_uuid(uuid)
+            , m_lastActiveMs(NowMs())
             , m_quitListener(quitListener)
         {
         }
@@ -85,6 +87,12 @@ namespace AssetProcessor
         void FlushCommunicator() const;
         void TerminateProcess(AZ::u32 exitCode) const;
         bool IsReadyToWork() const;
+
+        //! Milliseconds on a steady clock; the time base of GetLastActiveMs().
+        static AZ::u64 NowMs();
+
+        //! When the builder was created or last returned to the pool (NowMs() time base).
+        AZ::u64 GetLastActiveMs() const;
 
         //! Sends the job over to the builder and blocks until the response is received or the builder crashes/times out
         template<typename TNetRequest, typename TNetResponse, typename TRequest, typename TResponse>
@@ -133,6 +141,9 @@ namespace AssetProcessor
 
         //! Indicates if the builder is currently in use
         bool m_busy = false;
+
+        //! See GetLastActiveMs(). Written by the job thread that releases the builder, read by the idle pump.
+        AZStd::atomic<AZ::u64> m_lastActiveMs;
 
         bool m_defunct = false; // becomes true if the builder process has terminated, but before cleanup, so we don't reuse it.
 

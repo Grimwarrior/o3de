@@ -7,6 +7,7 @@
  */
 
 #include <native/utilities/BuilderList.h>
+#include <AzCore/std/sort.h>
 
 namespace AssetProcessor
 {
@@ -143,6 +144,44 @@ namespace AssetProcessor
         {
             m_builders.erase(uuid);
         }
+    }
+
+    AZStd::vector<AZStd::shared_ptr<Builder>> BuilderList::RetireIdleBuilders(
+        AZ::u64 nowMs, AZ::u64 idleTimeoutMs, size_t idleBuildersToKeep)
+    {
+        AZStd::vector<AZStd::shared_ptr<Builder>> idle;
+        for (const auto& pair : m_builders)
+        {
+            if (pair.second->IsReadyToWork())
+            {
+                idle.push_back(pair.second);
+            }
+        }
+
+        AZStd::vector<AZStd::shared_ptr<Builder>> retired;
+        if (idle.size() <= idleBuildersToKeep)
+        {
+            return retired;
+        }
+
+        // Most recently used first; those stay warm.
+        AZStd::sort(idle.begin(), idle.end(),
+            [](const AZStd::shared_ptr<Builder>& lhs, const AZStd::shared_ptr<Builder>& rhs)
+            {
+                return lhs->GetLastActiveMs() > rhs->GetLastActiveMs();
+            });
+
+        for (size_t i = idleBuildersToKeep; i < idle.size(); ++i)
+        {
+            const AZ::u64 lastActiveMs = idle[i]->GetLastActiveMs();
+            if (nowMs >= lastActiveMs && nowMs - lastActiveMs >= idleTimeoutMs)
+            {
+                m_builders.erase(idle[i]->GetUuid());
+                retired.push_back(idle[i]);
+            }
+        }
+
+        return retired;
     }
 
     void BuilderList::PumpIdleBuilders()

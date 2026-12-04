@@ -11,6 +11,7 @@
 #include <AzCore/Settings/CommandLine.h>
 #include <AzCore/Settings/SettingsRegistry.h>
 #include <AzCore/Settings/SettingsRegistryMergeUtils.h>
+#include <AzCore/std/chrono/chrono.h>
 #include <AzCore/std/parallel/binary_semaphore.h>
 #include <AzCore/Utils/Utils.h>
 #include <utilities/Builder.h>
@@ -182,6 +183,17 @@ namespace AssetProcessor
     bool Builder::IsReadyToWork() const
     {
         return !(m_busy || m_defunct);
+    }
+
+    AZ::u64 Builder::NowMs()
+    {
+        return aznumeric_cast<AZ::u64>(
+            AZStd::chrono::duration_cast<AZStd::chrono::milliseconds>(AZStd::chrono::steady_clock::now().time_since_epoch()).count());
+    }
+
+    AZ::u64 Builder::GetLastActiveMs() const
+    {
+        return m_lastActiveMs;
     }
 
     AZStd::vector<AZStd::string> Builder::BuildParams(
@@ -381,6 +393,8 @@ namespace AssetProcessor
         {
             AZ_Warning("BuilderRef", m_builder->m_busy, "Builder reference is valid but is already set to not busy");
 
+            // Before m_busy, so the idle pump never sees an idle builder with a stale time.
+            m_builder->m_lastActiveMs = Builder::NowMs();
             m_builder->m_busy = false;
             m_builder = nullptr;
         }

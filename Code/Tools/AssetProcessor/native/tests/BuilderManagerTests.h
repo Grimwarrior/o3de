@@ -22,6 +22,11 @@ namespace UnitTests
             m_connectionId = connectionId;
         }
 
+        void SetLastActiveMs(AZ::u64 lastActiveMs)
+        {
+            m_lastActiveMs = lastActiveMs;
+        }
+
     protected:
         AZ::Outcome<void, AZStd::string> Start(AssetProcessor::BuilderPurpose purpose) override;
     };

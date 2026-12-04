@@ -78,6 +78,9 @@ namespace AssetProcessor
 
         void PumpIdleBuilders();
 
+        //! Ends builder processes that have been idle longer than m_idleBuilderTimeoutMs, keeping m_idleBuildersToKeep warm.
+        void RetireIdleBuilders();
+
         void PrintDebugOutput();
 
         AZStd::mutex m_buildersMutex;
@@ -96,6 +99,18 @@ namespace AssetProcessor
         AZStd::thread m_pollingThread;
 
         AssetUtilities::QuitListener m_quitListener;
+
+        //! Idle builders hold their memory (hundreds of MB each) until they exit. After a burst of parallel jobs, builders
+        //! idle for this long are shut down. 0 keeps them forever.
+        //! Settings registry: /Amazon/AssetProcessor/Settings/Jobs/idleBuilderTimeoutSeconds
+        AZ::u64 m_idleBuilderTimeoutMs = 120 * 1000;
+
+        //! Idle builders that stay running regardless of the timeout, so the next jobs start without builder start-up time.
+        //! Settings registry: /Amazon/AssetProcessor/Settings/Jobs/idleBuildersToKeep
+        size_t m_idleBuildersToKeep = 2;
+
+        //! Only touched by the idle pump thread.
+        AZ::u64 m_lastRetireCheckMs = 0;
     };
 } // namespace AssetProcessor
 

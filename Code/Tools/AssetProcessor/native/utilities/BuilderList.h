@@ -7,6 +7,7 @@
  */
 #pragma once
 
+#include <AzCore/std/containers/vector.h>
 #include <AzCore/std/string/string.h>
 #include <utilities/Builder.h>
 
@@ -25,6 +26,11 @@ namespace AssetProcessor
         AZStd::string RemoveByConnectionId(AZ::u32 connId);
         void RemoveByUuid(AZ::Uuid uuid);
         void PumpIdleBuilders();
+
+        //! Removes ProcessJob builders that have been idle for at least @idleTimeoutMs, keeping the @idleBuildersToKeep most
+        //! recently used idle ones. Busy builders and the CreateJobs builder are never removed. Returns the removed builders;
+        //! releasing them ends their processes, so callers should let go of them outside the lock.
+        AZStd::vector<AZStd::shared_ptr<Builder>> RetireIdleBuilders(AZ::u64 nowMs, AZ::u64 idleTimeoutMs, size_t idleBuildersToKeep);
 
         AZ_DISABLE_COPY_MOVE(BuilderList);
 

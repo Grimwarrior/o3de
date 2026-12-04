@@ -55,6 +55,88 @@ namespace UnitTests
         ASSERT_EQ(bm.GetBuilderCreationCount(), NumberOfBuilders + 1);
     }
 
+    // BuilderList with access to the builders' last active times, for the idle retirement tests.
+    class TestBuilderList : public AssetProcessor::BuilderList
+    {
+    public:
+        AZStd::shared_ptr<TestBuilder> Add(const AssetUtilities::QuitListener& quitListener, int connectionId, AZ::u64 lastActiveMs)
+        {
+            auto builder = AZStd::make_shared<TestBuilder>(quitListener, AZ::Uuid::CreateRandom(), connectionId);
+            builder->SetLastActiveMs(lastActiveMs);
+            AddBuilder(builder, AssetProcessor::BuilderPurpose::ProcessJob);
+            return builder;
+        }
+
+        size_t ProcessJobBuilderCount() const
+        {
+            return m_builders.size();
+        }
+    };
+
+    TEST_F(BuilderManagerTest, RetireIdleBuilders_KeepsMostRecentlyUsedAndRetiresOnlyTimedOut)
+    {
+        AssetUtilities::QuitListener quitListener;
+        TestBuilderList list;
+
+        constexpr AZ::u64 Now = 1000000;
+        constexpr AZ::u64 Timeout = 60000;
+
+        auto newest = list.Add(quitListener, 1, Now - 70000);
+        auto older = list.Add(quitListener, 2, Now - 80000);
+        auto oldest = list.Add(quitListener, 3, Now - 90000);
+        auto recent = list.Add(quitListener, 4, Now - 1000); // idle, but not long enough
+
+        // Keep 1: the most recently used idle builder ("recent") stays; of the rest, all three timed out.
+        auto retired = list.RetireIdleBuilders(Now, Timeout, 1);
+        EXPECT_EQ(retired.size(), 3);
+        EXPECT_EQ(list.ProcessJobBuilderCount(), 1);
+        EXPECT_NE(list.Find(recent->GetUuid()), nullptr);
+        EXPECT_EQ(list.Find(newest->GetUuid()), nullptr);
+        EXPECT_EQ(list.Find(older->GetUuid()), nullptr);
+        EXPECT_EQ(list.Find(oldest->GetUuid()), nullptr);
+    }
+
+    TEST_F(BuilderManagerTest, RetireIdleBuilders_NeverRetiresBusyOrRecentBuilders)
+    {
+        AssetUtilities::QuitListener quitListener;
+        TestBuilderList list;
+
+        constexpr AZ::u64 Now = 1000000;
+        constexpr AZ::u64 Timeout = 60000;
+
+        auto busy = list.Add(quitListener, 1, Now - 500000);
+        auto idleOld = list.Add(quitListener, 2, Now - 400000);
+        auto idleRecent = list.Add(quitListener, 3, Now - 100);
+
+        AssetProcessor::BuilderRef busyRef(busy); // marks it busy
+
+        // Keep 0: only the idle builder past the timeout goes.
+        auto retired = list.RetireIdleBuilders(Now, Timeout, 0);
+        ASSERT_EQ(retired.size(), 1);
+        EXPECT_EQ(retired[0]->GetUuid(), idleOld->GetUuid());
+        EXPECT_NE(list.Find(busy->GetUuid()), nullptr);
+        EXPECT_NE(list.Find(idleRecent->GetUuid()), nullptr);
+
+        // Nothing left to retire while there are no more idle builders than we keep.
+        busyRef.release();
+        busy->SetLastActiveMs(Now - 500000);
+        EXPECT_TRUE(list.RetireIdleBuilders(Now, Timeout, 2).empty());
+    }
+
+    TEST_F(BuilderManagerTest, BuilderRefRelease_UpdatesLastActiveTime)
+    {
+        AssetUtilities::QuitListener quitListener;
+        auto builder = AZStd::make_shared<TestBuilder>(quitListener, AZ::Uuid::CreateRandom(), 1);
+        builder->SetLastActiveMs(0);
+
+        {
+            AssetProcessor::BuilderRef ref(builder);
+        }
+
+        EXPECT_GT(builder->GetLastActiveMs(), 0);
+        EXPECT_LE(builder->GetLastActiveMs(), AssetProcessor::Builder::NowMs());
+    }
+
     AZ::Outcome<void, AZStd::string> TestBuilder::Start(AssetProcessor::BuilderPurpose /*purpose*/)
     {
         return AZ::Success();

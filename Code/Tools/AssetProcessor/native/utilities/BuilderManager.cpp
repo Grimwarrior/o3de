@@ -7,6 +7,7 @@
  */
 
 #include <utilities/BuilderManager.h>
+#include <AzCore/Settings/SettingsRegistry.h>
 #include <AzCore/std/smart_ptr/make_shared.h>
 #include <AzCore/Utils/Utils.h>
 #include <AzFramework/API/ApplicationAPI.h>
@@ -14,15 +15,34 @@
 #include <native/connection/connection.h>
 #include <QCoreApplication>
 #include <AssetBuilder/AssetBuilderStatic.h>
+#include <native/assetprocessor.h>
 
 namespace AssetProcessor
 {
     //! Time in milliseconds to wait after each message pump cycle
     constexpr int IdleBuilderPumpingDelayMs = 100;
 
+    //! How often the idle pump looks for builders to retire
+    constexpr AZ::u64 IdleBuilderRetireCheckIntervalMs = 5000;
+
     BuilderManager::BuilderManager(ConnectionManager* connectionManager)
     {
         using namespace AZStd::placeholders;
+
+        if (auto settingsRegistry = AZ::SettingsRegistry::Get())
+        {
+            const auto jobsKey = AZ::SettingsRegistryInterface::FixedValueString(AssetProcessorSettingsKey) + "/Jobs";
+            AZ::s64 value = 0;
+            if (settingsRegistry->Get(value, jobsKey + "/idleBuilderTimeoutSeconds"))
+            {
+                m_idleBuilderTimeoutMs = aznumeric_cast<AZ::u64>(AZStd::max<AZ::s64>(value, 0)) * 1000;
+            }
+            if (settingsRegistry->Get(value, jobsKey + "/idleBuildersToKeep"))
+            {
+                m_idleBuildersToKeep = aznumeric_cast<size_t>(AZStd::max<AZ::s64>(value, 0));
+            }
+        }
+
         connectionManager->RegisterService(AssetBuilder::BuilderHelloRequest::MessageType(), AZStd::bind(&BuilderManager::IncomingBuilderPing, this, _1, _2, _3, _4, _5));
 
         // Setup a background thread to pump the idle builders so they don't get blocked trying to output to stdout/err
@@ -33,6 +53,7 @@ namespace AssetProcessor
                 while (!m_quitListener.WasQuitRequested())
                 {
                     PumpIdleBuilders();
+                    RetireIdleBuilders();
                     AZStd::this_thread::sleep_for(AZStd::chrono::milliseconds(IdleBuilderPumpingDelayMs));
                 }
             });
@@ -211,6 +232,40 @@ namespace AssetProcessor
         AZStd::lock_guard<AZStd::mutex> lock(m_buildersMutex);
 
         m_builderList.PumpIdleBuilders();
+    }
+
+    void BuilderManager::RetireIdleBuilders()
+    {
+        if (m_idleBuilderTimeoutMs == 0)
+        {
+            return;
+        }
+
+        const AZ::u64 nowMs = Builder::NowMs();
+        if (nowMs - m_lastRetireCheckMs < IdleBuilderRetireCheckIntervalMs)
+        {
+            return;
+        }
+        m_lastRetireCheckMs = nowMs;
+
+        AZStd::vector<AZStd::shared_ptr<Builder>> retired;
+        {
+            AZStd::lock_guard<AZStd::mutex> lock(m_buildersMutex);
+            retired = m_builderList.RetireIdleBuilders(nowMs, m_idleBuilderTimeoutMs, m_idleBuildersToKeep);
+        }
+
+        if (!retired.empty())
+        {
+            AZ_Printf(
+                AssetProcessor::ConsoleChannel,
+                "BuilderManager: Shutting down %zu builder(s) idle for over %llu seconds (keeping %zu idle)\n",
+                retired.size(),
+                static_cast<unsigned long long>(m_idleBuilderTimeoutMs / 1000),
+                m_idleBuildersToKeep);
+        }
+
+        // Releasing the last reference ends each builder process (ProcessWatcher terminates it), outside the lock.
+        retired.clear();
     }
 
     void BuilderManager::PrintDebugOutput()
