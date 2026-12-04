@@ -33,6 +33,7 @@
 // (DXGI_ERROR_DEVICE_HUNG), which ends the Editor. Searches are capped in pixels and in iterations.
 #define MAX_SEARCH_SCREEN_FRACTION 0.15   // longest search, as a fraction of the screen height
 #define MAX_TILE_STEPS 64
+#define MAX_SEARCH_STEPS 256u   // hard cap on the material quality's step budget
 // Points closer to the camera plane than this (clip w) are treated as unprojectable.
 #define MIN_CLIP_W 0.001
 
@@ -40,12 +41,13 @@ ShaderResourceGroup PassSrg : SRG_PerPass
 {
     Texture2D<float4> m_color;
     Texture2D<float4> m_height;
+    Texture2D<float4> m_settings;  // material SSD settings (SsdPackSettings)
     Texture2D<float> m_depthCopy;
     Texture2D<float> m_tileMax;
 
     // Set from C++ (r_ssd* console variables).
     float m_maxHeight;          // meters; bounds the search, larger heights are clamped
-    uint m_maxSteps;            // search steps per pixel
+    uint m_maxSteps;            // search step budget per pixel at Medium quality (one step per pixel of search until spent)
     float m_shadowStrength;     // 0..1
     float m_shadowLength;       // meters
     uint m_shadowSteps;
@@ -102,6 +104,17 @@ bool OnScreen(float2 pixel)
     return all(pixel >= 0.0) && all(pixel < Dimensions());
 }
 
+// Surfaces seen almost edge-on cover too few pixels for the search: the height of many texels lands on one pixel column
+// and the relief breaks up into slivers along the outline. Fade the height out there, like parallax mapping does.
+// The vertex normal varies smoothly, so the fade adds no edges of its own.
+#define GRAZING_FADE_START 0.08
+#define GRAZING_FADE_END 0.3
+float GrazingFade(float3 positionWS, float3 direction)
+{
+    const float3 toCamera = normalize(ViewSrg::m_worldPosition - positionWS);
+    return smoothstep(GRAZING_FADE_START, GRAZING_FADE_END, abs(dot(toCamera, direction)));
+}
+
 struct SurfaceSample
 {
     float3 m_displacedWS;   // displaced world position
@@ -126,7 +139,9 @@ SurfaceSample LoadSurface(int2 pixel)
 
     if (s.m_hasGeometry)
     {
-        s.m_displacedWS = WorldPosition(center, rawDepth) + s.m_direction * s.m_height;
+        const float3 positionWS = WorldPosition(center, rawDepth);
+        s.m_height *= s.m_covered ? GrazingFade(positionWS, s.m_direction) : 1.0;
+        s.m_displacedWS = positionWS + s.m_direction * s.m_height;
         // A displaced point behind the camera plane cannot land anywhere on screen; treat it as undisplaced.
         s.m_projected = (s.m_covered && IsProjectable(s.m_displacedWS)) ? Project(s.m_displacedWS) : float3(center, rawDepth);
     }
@@ -148,7 +163,14 @@ SurfaceSample LoadSurfaceAt(float2 x)
     const float4 coverage = PassSrg::m_height.GatherAlpha(PassSrg::LinearSampler, uv);
     const float minDepth = min(min(depths.x, depths.y), min(depths.z, depths.w));
     const float maxDepth = max(max(depths.x, depths.y), max(depths.z, depths.w));
-    const bool sameSurface = minDepth > 0.0 && all(coverage > COVERAGE_THRESHOLD) && (maxDepth - minDepth) <= 0.002 * maxDepth;
+    // One surface when the four depths are nearly equal, or when they lie on one plane (reversed depth of a plane is affine
+    // in screen space, so d00 + d11 == d01 + d10). The plane test keeps bevels and surfaces seen at a low angle, whose
+    // depth changes by more than a fraction of a percent per pixel, from snapping to whole pixels; the 5% bound keeps
+    // grid-aligned depth steps between two objects (which are also "planar") from being blended.
+    const float depthRange = maxDepth - minDepth;
+    const float nonPlanar = abs((depths.w + depths.y) - (depths.x + depths.z));
+    const bool smoothDepth = depthRange <= 0.002 * maxDepth || (depthRange <= 0.05 * maxDepth && nonPlanar <= 0.25 * depthRange);
+    const bool sameSurface = minDepth > 0.0 && all(coverage > COVERAGE_THRESHOLD) && smoothDepth;
     if (!sameSurface)
     {
         return LoadSurface(int2(clamp(x, float2(0.0, 0.0), Dimensions() - 1.0)));
@@ -165,31 +187,51 @@ SurfaceSample LoadSurfaceAt(float2 x)
     s.m_covered = true;
     s.m_height = clamp(heightData.r, -PassSrg::m_maxHeight, PassSrg::m_maxHeight);
     s.m_direction = SsdDecodeDirection(heightData.gb);
-    s.m_displacedWS = WorldPosition(x, rawDepth) + s.m_direction * s.m_height;
+    const float3 positionWS = WorldPosition(x, rawDepth);
+    s.m_height *= GrazingFade(positionWS, s.m_direction);
+    s.m_displacedWS = positionWS + s.m_direction * s.m_height;
     s.m_projected = IsProjectable(s.m_displacedWS) ? Project(s.m_displacedWS) : float3(x, rawDepth);
     return s;
 }
 
-// Largest |height| of the 8x8 tiles along the segment a..b.
-float TileMaxAlong(float2 a, float2 b)
+// The 8x8 tiles along the search line through q, at x = q - direction * t for t from +searchLength to -searchLength.
+// Returns (largest |height| on the line, largest t whose tile has height, smallest t whose tile has height). Only samples
+// in tiles with height can be displaced onto q, so the search only needs to cover [smallest t, largest t].
+float3 TileHeightsAlong(float2 q, float2 direction, float searchLength)
 {
     uint2 tileDims;
     PassSrg::m_tileMax.GetDimensions(tileDims.x, tileDims.y);
-    const float2 delta = b - a;
-    const uint steps = min(uint(ceil(min(length(delta), 1.0e6) / (TILE_SIZE * 0.5))) + 1, MAX_TILE_STEPS);
+    const uint steps = min(uint(ceil(min(2.0 * searchLength, 1.0e6) / (TILE_SIZE * 0.5))) + 1, MAX_TILE_STEPS);
     float result = 0.0;
+    float highT = -1.0e9;
+    float lowT = 1.0e9;
     for (uint i = 0; i <= steps; ++i)
     {
-        const float2 p = a + delta * (float(i) / float(steps));
+        const float t = searchLength - 2.0 * searchLength * (float(i) / float(steps));
+        const float2 p = q - direction * t;
         const int2 tile = clamp(int2(p / TILE_SIZE), int2(0, 0), int2(tileDims) - 1);
-        result = max(result, PassSrg::m_tileMax.Load(int3(tile, 0)));
+        const float tileHeight = PassSrg::m_tileMax.Load(int3(tile, 0));
+        if (tileHeight > 1e-4)
+        {
+            result = max(result, tileHeight);
+            highT = max(highT, t);
+            lowT = min(lowT, t);
+        }
     }
-    return result;
+    return float3(result, highT, lowT);
 }
 
-float ContactShadow(SurfaceSample surface)
+SsdSettings LoadSettings(float2 pixel)
 {
-    if (PassSrg::m_shadowStrength <= 0.0 || PassSrg::m_shadowSteps == 0 || SceneSrg::m_directionalLightCount == 0)
+    const int2 p = int2(clamp(pixel, float2(0.0, 0.0), Dimensions() - 1.0));
+    return SsdUnpackSettings(PassSrg::m_settings.Load(int3(p, 0)));
+}
+
+float ContactShadow(SurfaceSample surface, SsdSettings settings, float2 pixel)
+{
+    const float shadowStrength = PassSrg::m_shadowStrength * settings.m_shadowStrengthScale;
+    const float shadowLength = PassSrg::m_shadowLength * settings.m_shadowLengthScale;
+    if (shadowStrength <= 0.0 || shadowLength <= 0.0 || PassSrg::m_shadowSteps == 0 || SceneSrg::m_directionalLightCount == 0)
     {
         return 1.0;
     }
@@ -207,10 +249,15 @@ float ContactShadow(SurfaceSample surface)
     const float baseRadius = 0.004;
 
     float occlusion = 0.0;
-    const float stepLength = PassSrg::m_shadowLength / float(PassSrg::m_shadowSteps);
+    const float stepLength = shadowLength / float(PassSrg::m_shadowSteps);
+    // Each pixel starts its ray at a different fraction of a step (interleaved gradient noise). With the same start
+    // everywhere, neighbouring rows reached an occluder at a slowly drifting phase between two steps, which drew regular
+    // thin dark bands across the relief; offset, that becomes fine grain the surface texture hides.
+    // Read at half pixels, so the sub-pixel searches of one pixel get different offsets and average the grain out.
+    const float jitter = frac(52.9829189 * frac(dot(floor(pixel * 2.0), float2(0.06711056, 0.00583715))));
     for (uint i = 1; i <= PassSrg::m_shadowSteps; ++i)
     {
-        const float rayDistance = stepLength * (float(i) - 0.5);
+        const float rayDistance = stepLength * (float(i) - jitter);
         const float3 rayWS = surface.m_displacedWS + toLight * rayDistance;
         if (!IsProjectable(rayWS))
         {
@@ -222,16 +269,16 @@ float ContactShadow(SurfaceSample surface)
             break;
         }
 
-        const int2 pixel = int2(rayProjected.xy);
-        const float rawDepth = PassSrg::m_depthCopy.Load(int3(pixel, 0));
-        const float4 heightData = PassSrg::m_height.Load(int3(pixel, 0));
-        if (rawDepth <= 0.0 || heightData.a <= COVERAGE_THRESHOLD)
+        // Interpolated, not the nearest pixel: with whole pixels the occluder height jumped wherever the ray's projection
+        // crossed into the next pixel row, which drew thin dark contour lines across the relief (worst on bevels).
+        const SurfaceSample occluder = LoadSurfaceAt(rayProjected.xy);
+        if (!occluder.m_covered)
         {
             continue;
         }
 
-        const float3 baseWS = WorldPosition(float2(pixel) + 0.5, rawDepth);
-        const float3 direction = SsdDecodeDirection(heightData.gb);
+        const float3 direction = occluder.m_direction;
+        const float3 baseWS = occluder.m_displacedWS - direction * occluder.m_height;
         const float rayHeight = dot(rayWS - baseWS, direction);
         // The ray's pixel belongs to some other surface when the ray is nowhere near its height field.
         if (abs(rayHeight) > 2.0 * PassSrg::m_maxHeight + rayDistance)
@@ -239,7 +286,7 @@ float ContactShadow(SurfaceSample surface)
             continue;
         }
 
-        const float surfaceHeight = clamp(heightData.r, -PassSrg::m_maxHeight, PassSrg::m_maxHeight);
+        const float surfaceHeight = occluder.m_height;
         // How far the height field rises above the ray; the light is fully blocked once it covers the whole cone
         // (2 * coneRadius). Starting the ramp at the ray, not below it, keeps flat ground from shading itself.
         const float above = surfaceHeight - rayHeight - 0.001;
@@ -247,10 +294,10 @@ float ContactShadow(SurfaceSample surface)
         const float blocked = smoothstep(0.0, 2.0 * coneRadius, above);
 
         // Occluders near the end of the ray fade out, so the shadow has no hard cut-off at r_ssdShadowLength.
-        const float fade = 1.0 - (rayDistance / PassSrg::m_shadowLength) * (rayDistance / PassSrg::m_shadowLength);
+        const float fade = 1.0 - (rayDistance / shadowLength) * (rayDistance / shadowLength);
         occlusion = max(occlusion, blocked * fade);
     }
-    return 1.0 - PassSrg::m_shadowStrength * occlusion;
+    return 1.0 - saturate(shadowStrength) * occlusion;
 }
 
 float3 HeightDebugColor(float height)
@@ -264,8 +311,9 @@ float3 HeightDebugColor(float height)
 // Only steep faces (the sides of a step, like a brick's edge) are relit: the lighting in the image was computed on the flat
 // surface, so those faces are otherwise only stretched texture. Gentle slopes keep their shading, because the normal map
 // already lit them and relighting would only amplify height-map grain.
-float2 SlopeAtHit(SurfaceSample hit, float2 hitPixel)
+float2 SlopeAtHit(SurfaceSample hit, float2 hitPixel, SsdSettings settings)
 {
+    const float slopeShading = saturate(PassSrg::m_slopeShading * settings.m_slopeShadingScale);
     // Wide enough to ignore fine grain in the height map.
     const float baseline = 6.0;
     const SurfaceSample left = LoadSurfaceAt(hitPixel - float2(baseline, 0.0));
@@ -289,15 +337,55 @@ float2 SlopeAtHit(SurfaceSample hit, float2 hitPixel)
     const float steepness = smoothstep(0.25, 0.6, 1.0 - dot(normal, hit.m_direction));
 
     float lightFactor = 1.0;
-    if (PassSrg::m_slopeShading > 0.0 && SceneSrg::m_directionalLightCount > 0)
+    if (slopeShading > 0.0 && SceneSrg::m_directionalLightCount > 0)
     {
         const float3 toLight = -normalize(SceneSrg::m_directionalLights[0].m_direction);
         const float ambient = 0.35;
         const float displacedLight = lerp(ambient, 1.0, saturate(dot(normal, toLight)));
         const float flatLight = lerp(ambient, 1.0, saturate(dot(hit.m_direction, toLight)));
-        lightFactor = lerp(1.0, clamp(displacedLight / max(flatLight, 1e-3), 0.3, 1.7), PassSrg::m_slopeShading * steepness);
+        lightFactor = lerp(1.0, clamp(displacedLight / max(flatLight, 1e-3), 0.3, 1.7), slopeShading * steepness);
     }
     return float2(lightFactor, steepness);
+}
+
+// True when the texel at @pixel holds a displaced surface.
+bool IsCoveredPixel(int2 pixel)
+{
+    return PassSrg::m_depthCopy.Load(int3(pixel, 0)) > 0.0 && PassSrg::m_height.Load(int3(pixel, 0)).a > COVERAGE_THRESHOLD;
+}
+
+// Lit color of the displaced surface at @pixel. Bilinear when the four texels around it are all displaced surface; at the
+// surface's edge bilinear filtering would mix in the background or an undisplaced neighbour (the gray seam along the rim
+// of a displaced object), so the nearest displaced texel is used instead, or @fallback when there is none.
+float4 SurfaceColor(float2 pixel, float4 fallback)
+{
+    const float2 uv = pixel / Dimensions();
+    const float4 depths = PassSrg::m_depthCopy.GatherRed(PassSrg::LinearSampler, uv);
+    const float4 coverage = PassSrg::m_height.GatherAlpha(PassSrg::LinearSampler, uv);
+    if (all(depths > 0.0) && all(coverage > COVERAGE_THRESHOLD))
+    {
+        return PassSrg::m_color.SampleLevel(PassSrg::LinearSampler, uv, 0);
+    }
+    const int2 nearest = int2(clamp(pixel, float2(0.0, 0.0), Dimensions() - 1.0));
+    return IsCoveredPixel(nearest) ? PassSrg::m_color.Load(int3(nearest, 0)) : fallback;
+}
+
+// Whether sample @s, whose displaced point lands @f pixels past @q along @direction, is the surface seen at @q.
+// Its displaced point must be in front of @depthLimit (reversed depth), so a farther object cannot draw over a nearer one.
+// (Requiring the displaced point to also land beside q, not just past it along the line, was tried for bevels: on curved
+// surfaces the right sample often lands a little off the line, and rejecting it combed the bevels instead.)
+bool IsHit(SurfaceSample s, float2 q, float2 direction, float f, float depthLimit)
+{
+    if (f < 0.0)
+    {
+        return false;
+    }
+    if (!s.m_covered)
+    {
+        // An undisplaced point stays on the search line, and is accepted when it reaches q: q shows its own surface.
+        return true;
+    }
+    return s.m_projected.z >= depthLimit - 1e-6;
 }
 
 struct DisplacedSample
@@ -310,8 +398,10 @@ struct DisplacedSample
 
 // Searches along @direction for the nearest displaced surface point that lands on screen position @q.
 // f(t) = how far past q the displaced point of the sample at q - direction * t lands, along the direction; t runs from
-// +searchLength (the side nearest the camera) to -searchLength and the first f >= 0 is the hit.
-DisplacedSample DisplaceAt(float2 q, float2 direction, float searchLength, bool centerCovered, float originalDepth)
+// @startT (the side nearest the camera) to @endT and the first f >= 0 is the hit.
+// Steps are one pixel apart until @stepBudget runs out, then spread evenly over the range.
+// @depthLimit: reversed depth behind which a displaced point cannot be the surface seen at q (see IsHit).
+DisplacedSample DisplaceAt(float2 q, float2 direction, float startT, float endT, uint stepBudget, float depthLimit, float originalDepth)
 {
     DisplacedSample result;
     result.m_found = false;
@@ -319,15 +409,16 @@ DisplacedSample DisplaceAt(float2 q, float2 direction, float searchLength, bool 
     result.m_depth = originalDepth;
     result.m_height = 0.0;
 
-    const uint steps = clamp(uint(ceil(2.0 * searchLength)), 2u, max(PassSrg::m_maxSteps, 2u));
-    const float stepSize = 2.0 * searchLength / float(steps);
+    const float range = max(startT - endT, 0.0);
+    const uint steps = clamp(uint(ceil(range)), 2u, max(stepBudget, 2u));
+    const float stepSize = range / float(steps);
 
     float previousF = -1.0;
     float previousT = 0.0;
 
     for (uint i = 0; i <= steps; ++i)
     {
-        const float t = searchLength - stepSize * float(i);
+        const float t = startT - stepSize * float(i);
         const float2 x = q - direction * t;
         if (!OnScreen(x))
         {
@@ -338,10 +429,10 @@ DisplacedSample DisplaceAt(float2 q, float2 direction, float searchLength, bool 
         SurfaceSample s = LoadSurfaceAt(x);
         const float f = dot(s.m_projected.xy - q, direction);
 
-        // A displaced point landing on q must still be in front of whatever undisplaced surface q shows.
-        if (f >= 0.0 && (centerCovered || !s.m_covered || s.m_projected.z >= originalDepth - 1e-6))
+        if (IsHit(s, q, direction, f, depthLimit))
         {
             float hitT = t;
+            float sampleT = t; // where s was loaded
             if (previousF < 0.0 && i > 0)
             {
                 // Bisect the bracket [previousT (miss), t (hit)] to a quarter pixel, then interpolate inside it.
@@ -351,13 +442,15 @@ DisplacedSample DisplaceAt(float2 q, float2 direction, float searchLength, bool 
                 for (uint refine = 0; refine < 6 && abs(missT - hitT) > 0.25; ++refine)
                 {
                     const float midT = 0.5 * (missT + hitT);
-                    const SurfaceSample m = LoadSurfaceAt(q - direction * midT);
+                    const float2 midX = q - direction * midT;
+                    const SurfaceSample m = LoadSurfaceAt(midX);
                     const float midF = dot(m.m_projected.xy - q, direction);
-                    if (midF >= 0.0 && (centerCovered || !m.m_covered || m.m_projected.z >= originalDepth - 1e-6))
+                    if (IsHit(m, q, direction, midF, depthLimit))
                     {
                         hitT = midT;
                         hitF = midF;
                         s = m;
+                        sampleT = midT;
                     }
                     else
                     {
@@ -377,25 +470,35 @@ DisplacedSample DisplaceAt(float2 q, float2 direction, float searchLength, bool 
                 return result;
             }
 
-            const float2 hitPixel = q - direction * hitT;
-            const SurfaceSample hit = LoadSurfaceAt(hitPixel);
+            // The interpolated hit can fall just off the surface (between it and the background): keep it on the surface.
+            float2 hitPixel = q - direction * hitT;
+            SurfaceSample hit = LoadSurfaceAt(hitPixel);
+            if (!hit.m_covered)
+            {
+                hitPixel = q - direction * sampleT;
+                hit = s;
+            }
             result.m_found = true;
-            result.m_color = PassSrg::m_color.SampleLevel(PassSrg::LinearSampler, hitPixel / Dimensions(), 0);
+            const int2 samplePixel = int2(clamp(q - direction * sampleT, float2(0.0, 0.0), Dimensions() - 1.0));
+            result.m_color = SurfaceColor(hitPixel, PassSrg::m_color.Load(int3(samplePixel, 0)));
 
-            const float2 slope = SlopeAtHit(hit, hitPixel);
+            // The displayed surface's own material settings shade it.
+            const SsdSettings hitSettings = LoadSettings(hitPixel);
+            const float2 slope = SlopeAtHit(hit, hitPixel, hitSettings);
             if (slope.y > 0.0)
             {
                 // On a steep face the same few texels at the step's edge are stretched over it, and neighbouring columns
                 // pick slightly different ones: a comb of streaks. Average across the stretch direction to smooth them.
-                const float2 across = float2(-direction.y, direction.x) / Dimensions();
-                const float2 uv = hitPixel / Dimensions();
-                const float4 averaged = 0.25 * (PassSrg::m_color.SampleLevel(PassSrg::LinearSampler, uv - 1.5 * across, 0) +
-                                                PassSrg::m_color.SampleLevel(PassSrg::LinearSampler, uv - 0.5 * across, 0) +
-                                                PassSrg::m_color.SampleLevel(PassSrg::LinearSampler, uv + 0.5 * across, 0) +
-                                                PassSrg::m_color.SampleLevel(PassSrg::LinearSampler, uv + 1.5 * across, 0));
+                // Samples that leave the surface keep the center color, so the average cannot pull in the background.
+                const float2 across = float2(-direction.y, direction.x);
+                const float4 center = result.m_color;
+                const float4 averaged = 0.25 * (SurfaceColor(hitPixel - 1.5 * across, center) +
+                                                SurfaceColor(hitPixel - 0.5 * across, center) +
+                                                SurfaceColor(hitPixel + 0.5 * across, center) +
+                                                SurfaceColor(hitPixel + 1.5 * across, center));
                 result.m_color = lerp(result.m_color, averaged, slope.y);
             }
-            result.m_color.rgb *= ContactShadow(hit) * slope.x;
+            result.m_color.rgb *= ContactShadow(hit, hitSettings, q) * slope.x;
             result.m_depth = saturate(hit.m_projected.z);
             result.m_height = hit.m_height;
             return result;
@@ -404,6 +507,57 @@ DisplacedSample DisplaceAt(float2 q, float2 direction, float searchLength, bool 
         previousT = t;
     }
     return result;
+}
+
+// For a background pixel: the nearest displaced pixel within BORROW_RADIUS pixels, searched on rings of growing radius.
+// Raised relief can grow past a mesh outline over the background by up to about this many pixels. Only runs where the
+// tiles around the pixel hold some height, so open background stays cheap.
+#define BORROW_RADIUS 16
+bool FindNearbyDisplaced(int2 pixel, out SurfaceSample nearest, out float2 nearestPixel)
+{
+    nearest = LoadSurface(pixel);
+    nearestPixel = float2(pixel) + 0.5;
+
+    uint2 tileDims;
+    PassSrg::m_tileMax.GetDimensions(tileDims.x, tileDims.y);
+    const int tileReach = (BORROW_RADIUS + TILE_SIZE - 1) / TILE_SIZE;
+    const int2 tile = pixel / TILE_SIZE;
+    float tileMax = 0.0;
+    for (int ty = -tileReach; ty <= tileReach; ++ty)
+    {
+        for (int tx = -tileReach; tx <= tileReach; ++tx)
+        {
+            const int2 t = clamp(tile + int2(tx, ty), int2(0, 0), int2(tileDims) - 1);
+            tileMax = max(tileMax, PassSrg::m_tileMax.Load(int3(t, 0)));
+        }
+    }
+    if (tileMax <= 1e-4)
+    {
+        return false;
+    }
+
+    static const float2 Directions[8] = { float2(1, 0), float2(0.7071, 0.7071), float2(0, 1), float2(-0.7071, 0.7071),
+                                          float2(-1, 0), float2(-0.7071, -0.7071), float2(0, -1), float2(0.7071, -0.7071) };
+    static const float Radii[6] = { 1.0, 2.0, 4.0, 8.0, 12.0, float(BORROW_RADIUS) };
+    for (uint r = 0; r < 6; ++r)
+    {
+        for (uint d = 0; d < 8; ++d)
+        {
+            const int2 p = pixel + int2(round(Directions[d] * Radii[r]));
+            if (!OnScreen(float2(p) + 0.5))
+            {
+                continue;
+            }
+            const SurfaceSample s = LoadSurface(p);
+            if (s.m_covered)
+            {
+                nearest = s;
+                nearestPixel = float2(p) + 0.5;
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 PSOutput MainPS(VSOutput IN)
@@ -417,52 +571,102 @@ PSOutput MainPS(VSOutput IN)
 
     const SurfaceSample center = LoadSurface(pixel);
 
-    // Screen space direction and reach of displacement around q. Surfaces without a height of their own use world
-    // up, so raised ground can still cover the bottom of a wall or a character standing on it.
-    const float3 baseWS = center.m_hasGeometry ? (center.m_displacedWS - center.m_direction * center.m_height) : float3(0, 0, 0);
-    float searchLength = 0.0;
-    float2 direction = float2(0, 1);
-    if (center.m_hasGeometry)
+    // The surface whose displacement sets the search line. Background pixels (no geometry) borrow the nearest displaced
+    // surface around them, so raised relief can grow past the mesh outline over the background; otherwise the outline of
+    // every displaced object stayed exactly the undisplaced mesh's.
+    SurfaceSample source = center;
+    float2 sourcePixel = q;
+    if (!center.m_hasGeometry && !FindNearbyDisplaced(pixel, source, sourcePixel))
     {
-        const float3 upWS = baseWS + center.m_direction * PassSrg::m_maxHeight;
-        const float3 downWS = baseWS - center.m_direction * PassSrg::m_maxHeight;
-        // Very close to the camera the displacement range reaches behind the camera plane; leave those pixels alone.
-        if (!IsProjectable(upWS) || !IsProjectable(downWS))
-        {
-            return OUT;
-        }
-        const float2 up = Project(upWS).xy - q;
-        const float2 down = Project(downWS).xy - q;
-        searchLength = max(length(up), length(down));
-        const float2 span = up - down;
-        direction = dot(span, span) > 1e-8 ? normalize(span) : float2(0, 1);
+        return OUT;
     }
 
+    // Screen space direction and reach of displacement around the source. Surfaces without a height of their own use
+    // world up, so raised ground can still cover the bottom of a wall or a character standing on it.
+    const float3 baseWS = source.m_displacedWS - source.m_direction * source.m_height;
+    const float3 upWS = baseWS + source.m_direction * PassSrg::m_maxHeight;
+    const float3 downWS = baseWS - source.m_direction * PassSrg::m_maxHeight;
+    // Very close to the camera the displacement range reaches behind the camera plane; leave those pixels alone.
+    if (!IsProjectable(upWS) || !IsProjectable(downWS))
+    {
+        return OUT;
+    }
+    const float2 up = Project(upWS).xy - sourcePixel;
+    const float2 down = Project(downWS).xy - sourcePixel;
+    const float2 span = up - down;
+    const float2 direction = dot(span, span) > 1e-8 ? normalize(span) : float2(0, 1);
+    // For a borrowed source the search must also cover the distance to it.
+    const float sourceDistance = length(sourcePixel - q);
+    float searchLength = max(length(up), length(down));
+
     // Also false for NaN.
-    if (!(searchLength >= 0.5))
+    if (!(searchLength + sourceDistance >= 0.5))
     {
         return OUT;
     }
     searchLength = min(searchLength, MAX_SEARCH_SCREEN_FRACTION * Dimensions().y);
 
-    // Skip pixels with no height anywhere along the search line; shorten the search to the largest height on it.
-    const float tileMax = TileMaxAlong(q - direction * searchLength, q + direction * searchLength);
+    // How far behind q's own surface a displaced point may lie and still be what q shows (reversed depth: smaller is
+    // farther). On an undisplaced surface or background, displaced points must be in front of it. On a displaced surface
+    // they must lie within its displacement slab along q's view ray, which keeps a farther displaced object from drawing
+    // over a nearer one.
+    float depthLimit = OUT.m_depth;
+    if (center.m_covered)
+    {
+        const float3 viewDir = normalize(baseWS - ViewSrg::m_worldPosition.xyz);
+        const float slabDepth = 1.5 * PassSrg::m_maxHeight / max(abs(dot(viewDir, center.m_direction)), 0.05);
+        const float3 farWS = baseWS + viewDir * slabDepth;
+        depthLimit = IsProjectable(farWS) ? Project(farWS).z : 0.0;
+    }
+
+    // The source surface's material settings: its quality sets the search budget.
+    const SsdSettings settings = LoadSettings(sourcePixel);
+
+    // Skip pixels with no height anywhere along the search line; shorten the search to the largest height on it, and to
+    // the stretch of the line whose tiles have height (samples elsewhere cannot be displaced onto q).
+    const float fullLength = searchLength + sourceDistance;
+    const float3 tileHeights = TileHeightsAlong(q, direction, fullLength);
+    const float tileMax = tileHeights.x;
     if (PassSrg::m_debugMode == 2)
     {
-        OUT.m_color.rgb = lerp(OUT.m_color.rgb, float3(center.m_covered ? 1.0 : 0.0, tileMax > 0.0 ? 0.5 : 0.0, 0.0), 0.5);
+        // Red: displaced surface. Green: searched. Blue: background searching a borrowed surface past the outline.
+        OUT.m_color.rgb = lerp(OUT.m_color.rgb, float3(center.m_covered ? 1.0 : 0.0, tileMax > 0.0 ? 0.5 : 0.0, center.m_hasGeometry ? 0.0 : 1.0), 0.5);
+        return OUT;
+    }
+    if (PassSrg::m_debugMode == 3)
+    {
+        // Material quality of the searching pixels: Low blue, Medium green, High yellow, Ultra red.
+        static const float3 QualityColors[4] = { float3(0.1, 0.3, 1.0), float3(0.1, 0.9, 0.2), float3(1.0, 0.9, 0.1), float3(1.0, 0.1, 0.1) };
+        if (tileMax > 1e-4)
+        {
+            OUT.m_color.rgb = lerp(OUT.m_color.rgb, QualityColors[settings.m_quality], 0.6);
+        }
         return OUT;
     }
     if (tileMax <= 1e-4)
     {
         return OUT;
     }
-    searchLength = min(searchLength, searchLength * tileMax / PassSrg::m_maxHeight + 1.0);
+    const float reach = min(searchLength, searchLength * tileMax / PassSrg::m_maxHeight + 1.0) + sourceDistance;
+    // Margin: the line is read every half tile, and a tile with height may be anywhere within its 8x8 pixels.
+    const float tileMargin = 1.5 * TILE_SIZE;
+    const float startT = min(reach, tileHeights.y + tileMargin);
+    const float endT = max(-reach, tileHeights.z - tileMargin);
+    if (!(startT > endT))
+    {
+        return OUT;
+    }
+
+    // Quality: the step budget (one step per pixel until it is spent) and the sub-pixel searches.
+    static const float BudgetScale[4] = { 0.5, 1.0, 2.0, 4.0 };
+    const uint stepBudget = min(uint(float(PassSrg::m_maxSteps) * BudgetScale[settings.m_quality]), MAX_SEARCH_STEPS);
+    const uint cvarSamples = PassSrg::m_samples >= 4 ? 4 : (PassSrg::m_samples >= 2 ? 2 : 1);
+    const uint samples = settings.m_quality == 0 ? 1 : (settings.m_quality == 1 ? cvarSamples : (settings.m_quality == 2 ? max(cvarSamples, 2u) : 4u));
 
     // Several searches at rotated-grid sub-pixel offsets anti-alias the edges displacement creates; the image was already
     // resolved, so nothing else smooths them. A sub-sample that finds nothing displaced shows the undisplaced pixel.
     static const float2 SubPixelOffsets2[2] = { float2(-0.25, -0.25), float2(0.25, 0.25) };
     static const float2 SubPixelOffsets4[4] = { float2(-0.125, -0.375), float2(0.375, -0.125), float2(-0.375, 0.125), float2(0.125, 0.375) };
-    const uint samples = PassSrg::m_samples >= 4 ? 4 : (PassSrg::m_samples >= 2 ? 2 : 1);
 
     float4 colorSum = float4(0, 0, 0, 0);
     float nearestDepth = 0.0;
@@ -471,7 +675,7 @@ PSOutput MainPS(VSOutput IN)
     for (uint i = 0; i < samples; ++i)
     {
         const float2 offset = samples == 4 ? SubPixelOffsets4[i] : (samples == 2 ? SubPixelOffsets2[i] : float2(0.0, 0.0));
-        const DisplacedSample result = DisplaceAt(q + offset, direction, searchLength, center.m_covered, OUT.m_depth);
+        const DisplacedSample result = DisplaceAt(q + offset, direction, startT, endT, stepBudget, depthLimit, OUT.m_depth);
         if (result.m_found)
         {
             colorSum += result.m_color;

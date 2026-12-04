@@ -35,6 +35,42 @@ float3 SsdDecodeDirection(float2 e)
     return normalize(n);
 }
 
+// Screen space displacement settings buffer (RGBA8_UNORM), written next to the height buffer by the same shaders: the
+// material's own Screen Space Displacement settings, as multipliers of the r_ssd* console variables.
+//   R = quality (0 Low, 1 Medium, 2 High, 3 Ultra) / 3
+//   G = contact shadow strength multiplier / 2
+//   B = contact shadow length multiplier / 4
+//   A = slope shading multiplier / 2
+// The buffer is cleared to SsdDefaultSettings() (Medium, all multipliers 1), so pixels that no material wrote (decals on
+// other surfaces, the background) use the console variables unchanged.
+struct SsdSettings
+{
+    uint m_quality;
+    float m_shadowStrengthScale;
+    float m_shadowLengthScale;
+    float m_slopeShadingScale;
+};
+
+float4 SsdPackSettings(uint quality, float shadowStrengthScale, float shadowLengthScale, float slopeShadingScale)
+{
+    return float4(float(min(quality, 3u)) / 3.0, shadowStrengthScale / 2.0, shadowLengthScale / 4.0, slopeShadingScale / 2.0);
+}
+
+float4 SsdDefaultSettings()
+{
+    return SsdPackSettings(1, 1.0, 1.0, 1.0);
+}
+
+SsdSettings SsdUnpackSettings(float4 packed)
+{
+    SsdSettings s;
+    s.m_quality = uint(round(saturate(packed.r) * 3.0));
+    s.m_shadowStrengthScale = packed.g * 2.0;
+    s.m_shadowLengthScale = packed.b * 4.0;
+    s.m_slopeShadingScale = packed.a * 2.0;
+    return s;
+}
+
 float4 SsdPackHeight(float height, float3 directionWS, float coverage)
 {
     return float4(height, SsdEncodeDirection(directionWS), coverage);

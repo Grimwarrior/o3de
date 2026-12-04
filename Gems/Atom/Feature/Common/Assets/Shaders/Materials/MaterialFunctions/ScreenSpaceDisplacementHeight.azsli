@@ -25,3 +25,11 @@ float EvaluateScreenSpaceDisplacementHeight(VsOutput IN, VsSystemValues SV, Pixe
     }
     return height;
 }
+
+//! The material's SSD settings for the composite: quality and multipliers of the contact shadow and slope shading
+//! console variables (see SsdPackSettings).
+#define SSD_HAS_MATERIAL_SETTINGS 1
+float4 EvaluateScreenSpaceDisplacementSettings(const MaterialParameters params)
+{
+    return SsdPackSettings(params.m_ssdQuality, params.m_ssdShadowStrengthScale, params.m_ssdShadowLengthScale, params.m_ssdSlopeShadingScale);
+}

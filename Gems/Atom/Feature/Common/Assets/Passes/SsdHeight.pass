@@ -34,6 +34,23 @@
                         },
                         "LoadAction": "Clear"
                     }
+                },
+                // Material SSD settings (SsdPackSettings), cleared to SsdDefaultSettings(): Medium quality, multipliers 1.
+                {
+                    "Name": "SettingsOutput",
+                    "SlotType": "Output",
+                    "ScopeAttachmentUsage": "RenderTarget",
+                    "LoadStoreAction": {
+                        "ClearValue": {
+                            "Value": [
+                                0.33333334,
+                                0.5,
+                                0.25,
+                                0.5
+                            ]
+                        },
+                        "LoadAction": "Clear"
+                    }
                 }
             ],
             "ImageAttachments": [
@@ -53,6 +70,23 @@
                         "Format": "R16G16B16A16_FLOAT",
                         "SharedQueueMask": "Graphics"
                     }
+                },
+                {
+                    "Name": "SettingsImage",
+                    "SizeSource": {
+                        "Source": {
+                            "Pass": "This",
+                            "Attachment": "DepthStencil"
+                        }
+                    },
+                    "MultisampleSource": {
+                        "Pass": "This",
+                        "Attachment": "DepthStencil"
+                    },
+                    "ImageDescriptor": {
+                        "Format": "R8G8B8A8_UNORM",
+                        "SharedQueueMask": "Graphics"
+                    }
                 }
             ],
             "Connections": [
@@ -61,6 +95,13 @@
                     "AttachmentRef": {
                         "Pass": "This",
                         "Attachment": "HeightImage"
+                    }
+                },
+                {
+                    "LocalSlot": "SettingsOutput",
+                    "AttachmentRef": {
+                        "Pass": "This",
+                        "Attachment": "SettingsImage"
                     }
                 }
             ],

@@ -160,11 +160,26 @@ void MainCS(uint3 dispatchId : SV_DispatchThreadID, uint3 groupId : SV_GroupID, 
     const float3 positionWS = hasGeometry ? PixelWorldPosition(pixel, rawDepth, dimensions) : float3(0, 0, 0);
 
     float4 heightData = inside ? PassSrg::m_height[pixel] : float4(0, 0, 0, 0);
+
+    // The MSAA resolve averages the cleared (all zero) samples into pixels on a displaced surface's outline: their height
+    // and encoded direction are scaled by the coverage, and a scaled octahedral code decodes to a direction tilted
+    // towards +Z, which made the outline pixels search the wrong way (slivers along the silhouette). Divide the coverage
+    // back out so they carry the average of their covered samples.
+    const bool partialCoverage = heightData.a > 0.0 && heightData.a < 1.0;
+    if (partialCoverage)
+    {
+        heightData.rgb /= heightData.a;
+        heightData.a = 1.0;
+    }
     const float4 originalHeightData = heightData;
 
     if (inside)
     {
         PassSrg::m_depthCopy[pixel] = rawDepth;
+        if (partialCoverage)
+        {
+            PassSrg::m_height[pixel] = heightData;
+        }
     }
 
     // ---- Decals ----

@@ -22,6 +22,12 @@
                     "ScopeAttachmentUsage": "Shader"
                 },
                 {
+                    "Name": "Settings",
+                    "SlotType": "Input",
+                    "ShaderInputName": "m_settings",
+                    "ScopeAttachmentUsage": "Shader"
+                },
+                {
                     "Name": "DepthCopy",
                     "SlotType": "Input",
                     "ShaderInputName": "m_depthCopy",

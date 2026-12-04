@@ -12,7 +12,8 @@
 // height buffer (see ScreenSpaceDisplacementCommon.azsli). The material type provides
 //   float EvaluateScreenSpaceDisplacementHeight(VsOutput IN, VsSystemValues SV, PixelGeometryData geoData, const MaterialParameters params)
 // returning meters along the vertex normal, when it is built with the "screenSpaceDisplacement" build setting. Its geometric
-// pixel stage code sees MATERIALPIPELINE_SHADER_HAS_SSD_HEIGHT = 1.
+// pixel stage code sees MATERIALPIPELINE_SHADER_HAS_SSD_HEIGHT = 1. It also writes the material's SSD settings to a second
+// target (SsdPackSettings in ScreenSpaceDisplacementCommon.azsli).
 
 #define MATERIALPIPELINE_SHADER_HAS_GEOMETRIC_PIXEL_STAGE 1
 #define MATERIALPIPELINE_SHADER_HAS_SSD_HEIGHT 1
@@ -49,6 +50,7 @@ VsOutput VertexShader(VsInput IN, uint instanceId : SV_InstanceID)
 struct PsOutput
 {
     float4 m_height : SV_Target0;
+    float4 m_settings : SV_Target1;
 };
 
 PsOutput PixelShader(VsOutput IN, bool isFrontFace : SV_IsFrontFace)
@@ -70,5 +72,12 @@ PsOutput PixelShader(VsOutput IN, bool isFrontFace : SV_IsFrontFace)
 
     PsOutput OUT;
     OUT.m_height = SsdPackHeight(height, direction, 1.0);
+    // Material types whose height function also has settings (quality, contact shadow, slope shading) define
+    // SSD_HAS_MATERIAL_SETTINGS and EvaluateScreenSpaceDisplacementSettings(); others use the console variables.
+#ifdef SSD_HAS_MATERIAL_SETTINGS
+    OUT.m_settings = EvaluateScreenSpaceDisplacementSettings(GetMaterialParameters());
+#else
+    OUT.m_settings = SsdDefaultSettings();
+#endif
     return OUT;
 }

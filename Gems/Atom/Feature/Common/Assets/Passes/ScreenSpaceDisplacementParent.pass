@@ -73,6 +73,19 @@
                     ]
                 },
                 {
+                    "Name": "SettingsResolvePass",
+                    "TemplateName": "MSAAResolveColorTemplate",
+                    "Connections": [
+                        {
+                            "LocalSlot": "Input",
+                            "AttachmentRef": {
+                                "Pass": "HeightPass",
+                                "Attachment": "SettingsOutput"
+                            }
+                        }
+                    ]
+                },
+                {
                     "Name": "FinalizePass",
                     "TemplateName": "SsdHeightFinalizeTemplate",
                     "Connections": [
@@ -108,6 +121,13 @@
                             "AttachmentRef": {
                                 "Pass": "FinalizePass",
                                 "Attachment": "Height"
+                            }
+                        },
+                        {
+                            "LocalSlot": "Settings",
+                            "AttachmentRef": {
+                                "Pass": "SettingsResolvePass",
+                                "Attachment": "Output"
                             }
                         },
                         {

@@ -70,6 +70,57 @@
                 "type": "ShaderInput",
                 "name": "m_ssdHeightMipBias"
             }
+        },
+        {
+            "name": "quality",
+            "displayName": "Quality",
+            "description": "Search budget on screen for this surface: Low half of r_ssdMaxSteps and one sub-pixel search, Medium r_ssdMaxSteps and r_ssdSamples, High twice the steps and at least two sub-pixel searches, Ultra four times the steps and four sub-pixel searches. The search takes one step per pixel until the budget runs out, so higher quality only costs more where the relief is large on screen.",
+            "type": "Enum",
+            "enumValues": [ "Low", "Medium", "High", "Ultra" ],
+            "defaultValue": "Medium",
+            "connection": {
+                "type": "ShaderInput",
+                "name": "m_ssdQuality"
+            }
+        },
+        {
+            "name": "shadowStrength",
+            "displayName": "Contact Shadow Strength",
+            "description": "Multiplies r_ssdShadowStrength (contact shadow darkening) on this surface. 0 turns its contact shadows off.",
+            "type": "Float",
+            "defaultValue": 1.0,
+            "min": 0.0,
+            "max": 2.0,
+            "connection": {
+                "type": "ShaderInput",
+                "name": "m_ssdShadowStrengthScale"
+            }
+        },
+        {
+            "name": "shadowLength",
+            "displayName": "Contact Shadow Length",
+            "description": "Multiplies r_ssdShadowLength (how far contact shadows reach) on this surface.",
+            "type": "Float",
+            "defaultValue": 1.0,
+            "min": 0.0,
+            "max": 4.0,
+            "connection": {
+                "type": "ShaderInput",
+                "name": "m_ssdShadowLengthScale"
+            }
+        },
+        {
+            "name": "slopeShading",
+            "displayName": "Slope Shading",
+            "description": "Multiplies r_ssdSlopeShading (relighting the steep sides of the relief toward the main light) on this surface.",
+            "type": "Float",
+            "defaultValue": 1.0,
+            "min": 0.0,
+            "max": 2.0,
+            "connection": {
+                "type": "ShaderInput",
+                "name": "m_ssdSlopeShadingScale"
+            }
         }
     ],
     "functors": [

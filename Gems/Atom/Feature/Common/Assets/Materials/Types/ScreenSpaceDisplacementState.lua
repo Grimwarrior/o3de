@@ -39,6 +39,10 @@ function ProcessEditor(context)
 
     context:SetMaterialPropertyVisibility("textureMap", visibility)
     context:SetMaterialPropertyVisibility("heightOffset", visibility)
+    context:SetMaterialPropertyVisibility("quality", visibility)
+    context:SetMaterialPropertyVisibility("shadowStrength", visibility)
+    context:SetMaterialPropertyVisibility("shadowLength", visibility)
+    context:SetMaterialPropertyVisibility("slopeShading", visibility)
 
     local mapVisibility = visibility
     if textureMap == nil then
