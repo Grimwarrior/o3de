@@ -133,6 +133,17 @@ namespace AZ
             AZStd::vector<RHI::ShaderPlatformInterface*> DiscoverEnabledShaderPlatformInterfaces(
                 const AssetBuilderSDK::PlatformInfo& info, const RPI::ShaderSourceData& shaderSourceData);
 
+            //! Logs which shader platforms this builder process has, and returns false (after an error naming them) when the
+            //! platform's tags ask for an RHI (dx12, vulkan, metal, null) that the shader does not disable but that has no
+            //! registered ShaderPlatformInterface. Without this, such a builder silently produces a shader for the other RHIs
+            //! only, and the gap only surfaces later, e.g. as shader variant jobs failing with "subId N doesn't exist".
+            //! Opt out with the settings registry key /O3DE/Atom/Shaders/Build/AllowMissingShaderPlatforms = true.
+            bool ValidateShaderPlatformInterfaces(
+                const char* builderName,
+                const AssetBuilderSDK::PlatformInfo& info,
+                const RPI::ShaderSourceData& shaderSourceData,
+                const AZStd::vector<RHI::ShaderPlatformInterface*>& platformInterfaces);
+
             // The idea is that the "Supervariants" json property is optional in .shader files,
             // For cases when it is not specified, this function will return a vector with one item, the default, nameless, supervariant.
             // If "Supervariants" is not empty, then this function will make sure the first supervariant in the list

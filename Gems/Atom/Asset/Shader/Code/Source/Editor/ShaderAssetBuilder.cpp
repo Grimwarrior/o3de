@@ -397,6 +397,12 @@ namespace AZ
             // Request the list of valid shader platform interfaces for the target platform.
             AZStd::vector<RHI::ShaderPlatformInterface*> platformInterfaces = ShaderBuilderUtility::DiscoverEnabledShaderPlatformInterfaces(
                 request.m_platformInfo, shaderSourceData);
+            if (!ShaderBuilderUtility::ValidateShaderPlatformInterfaces(
+                    ShaderAssetBuilderName, request.m_platformInfo, shaderSourceData, platformInterfaces))
+            {
+                response.m_resultCode = AssetBuilderSDK::ProcessJobResult_Failed;
+                return;
+            }
             if (platformInterfaces.empty())
             {
                 //No work to do. Exit gracefully.

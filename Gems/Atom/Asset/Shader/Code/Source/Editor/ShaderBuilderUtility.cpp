@@ -18,7 +18,9 @@
 
 #include <AzCore/IO/IOUtils.h>
 #include <AzCore/IO/FileIO.h>
+#include <AzCore/Settings/SettingsRegistry.h>
 #include <AzCore/Settings/SettingsRegistryMergeUtils.h>
+#include <AzCore/std/algorithm.h>
 #include <AzCore/std/string/regex.h>
 
 #include <AzCore/Serialization/Json/JsonUtils.h>
@@ -329,6 +331,73 @@ namespace AZ
             }
 
 
+            bool ValidateShaderPlatformInterfaces(
+                [[maybe_unused]] const char* builderName,
+                const AssetBuilderSDK::PlatformInfo& info,
+                const RPI::ShaderSourceData& shaderSourceData,
+                const AZStd::vector<RHI::ShaderPlatformInterface*>& platformInterfaces)
+            {
+                // Every shader platform this builder process has, whether or not this shader uses it.
+                const AZStd::vector<RHI::ShaderPlatformInterface*> registered = DiscoverValidShaderPlatformInterfaces(info);
+                AZStd::string registeredNames;
+                for (const RHI::ShaderPlatformInterface* shaderPlatformInterface : registered)
+                {
+                    registeredNames += registeredNames.empty() ? "" : ", ";
+                    registeredNames += shaderPlatformInterface->GetAPIName().GetStringView();
+                }
+                AZ_TracePrintf(builderName, "Shader platforms in this builder for '%s': %s\n", info.m_identifier.c_str(),
+                    registeredNames.empty() ? "none" : registeredNames.c_str());
+
+                // RHIs the platform's tags ask for, that this shader does not disable, but that have no platform interface.
+                static constexpr const char* RhiTags[] = { "dx12", "vulkan", "metal", "null" };
+                AZStd::string missingNames;
+                for (const char* rhiTag : RhiTags)
+                {
+                    if (!info.HasTag(rhiTag) || shaderSourceData.IsRhiBackendDisabled(AZ::Name(rhiTag)))
+                    {
+                        continue;
+                    }
+                    const bool present = AZStd::any_of(AZ_BEGIN_END(platformInterfaces),
+                        [rhiTag](const RHI::ShaderPlatformInterface* shaderPlatformInterface)
+                        {
+                            return shaderPlatformInterface->GetAPIName().GetStringView() == rhiTag;
+                        });
+                    if (!present)
+                    {
+                        missingNames += missingNames.empty() ? "" : ", ";
+                        missingNames += rhiTag;
+                    }
+                }
+
+                if (missingNames.empty())
+                {
+                    return true;
+                }
+
+                bool allowMissing = false;
+                if (auto settingsRegistry = AZ::SettingsRegistry::Get())
+                {
+                    settingsRegistry->Get(allowMissing, "/O3DE/Atom/Shaders/Build/AllowMissingShaderPlatforms");
+                }
+
+                if (allowMissing)
+                {
+                    AZ_Warning(builderName, false,
+                        "Platform '%s' asks for RHI(s) [%s] but this builder has no shader platform for them (it has: %s). "
+                        "Building the others only, because /O3DE/Atom/Shaders/Build/AllowMissingShaderPlatforms is set.",
+                        info.m_identifier.c_str(), missingNames.c_str(), registeredNames.c_str());
+                    return true;
+                }
+
+                AZ_Error(builderName, false,
+                    "Platform '%s' asks for RHI(s) [%s] but this builder process has no shader platform for them (it has: %s). "
+                    "The RHI's builder module did not register its ShaderPlatformInterface in this AssetBuilder. Failing the job "
+                    "instead of building the other RHIs only; reprocessing it in another builder usually succeeds. Set "
+                    "/O3DE/Atom/Shaders/Build/AllowMissingShaderPlatforms to true to build the remaining RHIs instead.",
+                    info.m_identifier.c_str(), missingNames.c_str(), registeredNames.empty() ? "none" : registeredNames.c_str());
+                return false;
+            }
+
             AZStd::vector<RHI::ShaderPlatformInterface*> DiscoverEnabledShaderPlatformInterfaces(const AssetBuilderSDK::PlatformInfo& info, const RPI::ShaderSourceData& shaderSourceData)
             {
                 // Request the list of valid shader platform interfaces for the target platform.
@@ -537,8 +606,9 @@ namespace AZ
                 if (!fileExists)
                 {
                     return Failure(AZStd::string::format(
-                        "asset [%s] from shader source %s and subId %d doesn't exist", assetFullPath.c_str(), shaderJsonPath.c_str(),
-                        (uint32_t)shaderAssetSubId));
+                        "asset [%s] from shader source %s and subId %d (product sub id 0x%08x, RHI index %u) doesn't exist. If the shader "
+                        "was built without this RHI, reprocess the shader.",
+                        assetFullPath.c_str(), shaderJsonPath.c_str(), (uint32_t)shaderAssetSubId, assetSubId, rhiUniqueIndex));
                 }
                 return AZ::Success(assetFullPath);
             }
