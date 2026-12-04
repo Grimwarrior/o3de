@@ -314,10 +314,41 @@ namespace AZ
             {
                 return;
             }
+            // m_ownedShaderOptionIndices are indices into the option layout the material type was built against. A hot-reloaded
+            // shader can have a different layout (an option added or removed shifts the ones after it), so the stored indices would
+            // point at the wrong options and material functors would fail with "Shader option '...' is not owned by this material".
+            // Carry the ownership over by name instead.
+            AZStd::vector<Name> ownedOptionNames;
+            if (const ShaderOptionGroupLayout* oldLayout = m_shaderOptionGroup.GetShaderOptionLayout())
+            {
+                ownedOptionNames.reserve(m_ownedShaderOptionIndices.size());
+                for (const ShaderOptionIndex& ownedIndex : m_ownedShaderOptionIndices)
+                {
+                    if (ownedIndex.IsValid() && ownedIndex.GetIndex() < oldLayout->GetShaderOptionCount())
+                    {
+                        ownedOptionNames.push_back(oldLayout->GetShaderOption(ownedIndex).GetName());
+                    }
+                }
+            }
+
             m_shaderAsset = newShaderAsset;
             [[maybe_unused]] bool success = InitializeShaderOptionGroup();
             AZ_Assert(success, "Failed to InitializeShaderOptionGroup using shaderAsset with uuid=%s and hint=%s"
                 , newShaderAsset.GetId().ToFixedString().c_str(), newShaderAsset.GetHint().c_str());
+
+            if (const ShaderOptionGroupLayout* newLayout = m_shaderOptionGroup.GetShaderOptionLayout();
+                newLayout && !ownedOptionNames.empty())
+            {
+                m_ownedShaderOptionIndices.clear();
+                for (const Name& ownedOptionName : ownedOptionNames)
+                {
+                    const ShaderOptionIndex newIndex = newLayout->FindShaderOptionIndex(ownedOptionName);
+                    if (newIndex.IsValid())
+                    {
+                        m_ownedShaderOptionIndices.insert(newIndex);
+                    }
+                }
+            }
         }
 
     } // namespace RPI
