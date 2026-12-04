@@ -14,6 +14,7 @@
 #include <Atom/RPI.Reflect/Shader/ShaderOptionGroupLayout.h>
 #include <AzCore/IO/FileIO.h>
 #include <AzCore/IO/Path/Path.h>
+#include <AzCore/IO/SystemFile.h>
 #include <AzCore/StringFunc/StringFunc.h>
 #include <AzCore/Serialization/Json/JsonUtils.h>
 #include <AzCore/std/chrono/chrono.h>
@@ -52,6 +53,43 @@ namespace MaterialCanvas
             "-DENABLE_AREA_LIGHTS=0", "-DENABLE_DECALS=0", "-DENABLE_SHADOWS=0",
             "-DENABLE_SHADER_DEBUGGING=0", "-DENABLE_LIGHT_CULLING=0", "-DENABLE_ACESCC_COLOR_SPACE=0"
         };
+
+#if AZ_TRAIT_MATERIALCANVAS_IN_MEMORY_SHADER_COMPILATION_SUPPORTED
+        // The DX12 interface compiles HLSL that already carries its platform header, as ShaderVariantAssetBuilder prepares it once
+        // per variant. No digest is requested, so no debug products (PDB, listing) are written.
+        bool PrependDx12HlslHeader(
+            const AZ::DX12::ShaderPlatformInterface& dx12ShaderPlatformInterface,
+            const AZ::IO::Path& tempFolder,
+            AZ::RHI::ShaderPlatformInterface::ShaderCompileContext& compileContext)
+        {
+            const AZ::RHI::ShaderPlatformInterface::HlslHeader header =
+                dx12ShaderPlatformInterface.GetHlslHeader(AssetBuilderSDK::PlatformInfo{});
+            if (!header.m_path)
+            {
+                compileContext.m_compilerInputPath = compileContext.m_generatedHlslPath;
+                return true;
+            }
+
+            AZ::RHI::PrependArguments prependArguments;
+            prependArguments.m_sourceFile = compileContext.m_generatedHlslPath.c_str();
+            prependArguments.m_prependFile = header.m_path;
+            prependArguments.m_destinationFolder = tempFolder.c_str();
+            compileContext.m_compilerInputPath = AZ::RHI::PrependFile(prependArguments);
+
+            // PrependFile reports failure by handing back the source path unchanged.
+            return compileContext.m_compilerInputPath != compileContext.m_generatedHlslPath;
+        }
+
+        // Each stage needs a scratch folder of its own; the DX12 interface names its intermediates inside it without a stage suffix.
+        // Keyed by the shader as well: the temp folder is shared by every shader, and two compiles can run at once (the Editor's
+        // Material Canvas pane and the standalone tool use the same project folder).
+        bool CreateStageFolder(
+            const AZ::IO::Path& tempFolder, const AZ::IO::Path& hlslPath, const AZStd::string& entryName, AZ::IO::Path& stageFolder)
+        {
+            stageFolder = tempFolder / hlslPath.Stem() / entryName;
+            return AZ::IO::SystemFile::CreateDir(stageFolder.c_str());
+        }
+#endif
 
         // The builder's engine and project ShaderLib include roots, plus the input's folder for azsli generated beside it.
         AZStd::vector<AZStd::string> BuildIncludePaths(const AZStd::string& inputPath)
@@ -252,6 +290,13 @@ namespace MaterialCanvas
                 { "PixelShader", AZ::RHI::ShaderHardwareStage::Fragment },
             };
 
+            const AZ::IO::Path generatedHlslPath(hlslPath);
+            AZ::RHI::ShaderPlatformInterface::ShaderCompileContext compileContext{ generatedHlslPath, {}, {}, nullptr };
+            if (!PrependDx12HlslHeader(dx12ShaderPlatformInterface, tempFolder, compileContext))
+            {
+                return fail("the DX12 platform HLSL header could not be prepended");
+            }
+
             for (const auto& [entryName, stage] : entryPoints)
             {
                 AZ::RHI::ShaderPlatformInterface::StageDescriptor descriptor;
@@ -259,9 +304,15 @@ namespace MaterialCanvas
                 // The DX12 implementation ignores PlatformInfo, so a default one is fine.
                 const AssetBuilderSDK::PlatformInfo platformInfo;
 
+                AZ::IO::Path stageFolder;
+                if (!CreateStageFolder(tempFolder, generatedHlslPath, entryName, stageFolder))
+                {
+                    return fail(AZStd::string::format("could not create the stage folder for '%s'", entryName.c_str()));
+                }
+
                 // true for specialization constants, so this measures the dxsc pass the Asset Processor also runs, not just DXC.
                 if (!dx12ShaderPlatformInterface.CompilePlatformInternal(
-                        platformInfo, hlslPath, entryName, stage, tempFolder.Native(), descriptor, shaderBuildArguments, true))
+                        platformInfo, compileContext, entryName, stage, stageFolder, descriptor, shaderBuildArguments, true))
                 {
                     return fail(AZStd::string::format("DXC rejected entry point '%s'", entryName.c_str()));
                 }
@@ -574,6 +625,23 @@ namespace MaterialCanvas
         variantCreator.Begin(
             sourceRootVariant.GetId(), sourceRootVariant->GetShaderVariantId(), AZ::RPI::RootShaderVariantStableId, false);
 
+        const AZ::IO::Path generatedHlslPath(products[ShaderBuilderUtility::AzslSubProducts::hlsl]);
+        AZ::RHI::ShaderPlatformInterface::ShaderCompileContext compileContext{ generatedHlslPath, {}, {}, nullptr };
+        if (!PrependDx12HlslHeader(dx12ShaderPlatformInterface, tempFolder, compileContext))
+        {
+            return decline("the DX12 platform HLSL header could not be prepended");
+        }
+
+        // One scratch folder per stage, created here so the compile threads only read the paths.
+        AZStd::vector<AZ::IO::Path> stageFolders(entryPoints.size());
+        for (size_t i = 0; i < entryPoints.size(); ++i)
+        {
+            if (!CreateStageFolder(tempFolder, generatedHlslPath, entryPoints[i].m_name, stageFolders[i]))
+            {
+                return decline("a shader stage folder could not be created");
+            }
+        }
+
         // Entry points compile in parallel, as in ShaderVariantAssetBuilder; the variant creator is only touched afterwards, in order.
         AZStd::vector<AZ::RHI::ShaderPlatformInterface::StageDescriptor> descriptors(entryPoints.size());
         AZStd::vector<bool> compiled(entryPoints.size(), false);
@@ -583,10 +651,10 @@ namespace MaterialCanvas
             const AssetBuilderSDK::PlatformInfo platformInfo;
             compiled[index] = dx12ShaderPlatformInterface.CompilePlatformInternal(
                 platformInfo,
-                products[ShaderBuilderUtility::AzslSubProducts::hlsl],
+                compileContext,
                 entryPoints[index].m_name,
                 entryPoints[index].m_stage,
-                tempFolder.Native(),
+                stageFolders[index],
                 descriptors[index],
                 shaderBuildArguments,
                 // Specialization constants: azslc used --sc-options, so skipping dxsc leaves sentinel option values in the DXIL.
