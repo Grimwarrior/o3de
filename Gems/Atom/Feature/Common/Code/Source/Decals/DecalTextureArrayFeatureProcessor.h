@@ -91,6 +91,11 @@ namespace AZ
             //! Sets the decal sort key. Decals with a larger sort key appear over top of smaller sort keys.
             void SetDecalSortKey(const DecalHandle handle, uint8_t sortKey) override;
 
+            //! Sets how the decal writes the screen space displacement height buffer.
+            void SetDecalHeight(const DecalHandle handle, float heightScale, float heightOffset, DecalHeightBlendMode blendMode) override;
+
+            const Data::Instance<RPI::StreamingImage>& GetDecalHeightMapArray(uint32_t textureArrayIndex) const override;
+
             //! Sets the transform of the decal
             //! Equivalent to calling SetDecalPosition() + SetDecalOrientation() + SetDecalHalfSize()
             //! @{
@@ -114,6 +119,7 @@ namespace AZ
             // PBR/Decals.azsli. Raised from 5: grouping by full texture layout (see PackingLayout)
             // needs more arrays than grouping by dimensions alone did.
             static constexpr int NumTextureArrays = 16;
+            static_assert(NumTextureArrays == MaxDecalTextureArrays, "The interface's array count must match");
             static constexpr const char* FeatureProcessorName = "DecalTextureArrayFeatureProcessor";
 
             struct DecalLocation

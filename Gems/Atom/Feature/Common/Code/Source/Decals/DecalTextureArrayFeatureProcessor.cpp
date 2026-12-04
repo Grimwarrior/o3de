@@ -347,6 +347,43 @@ namespace AZ
             }
         }
 
+        void DecalTextureArrayFeatureProcessor::SetDecalHeight(
+            DecalHandle handle, float heightScale, float heightOffset, DecalHeightBlendMode blendMode)
+        {
+            if (handle.IsValid())
+            {
+                DecalData& decalData = m_decalData.GetData<0>(handle.GetIndex());
+                decalData.m_heightScale = heightScale;
+                decalData.m_heightOffset = heightOffset;
+                if (blendMode == DecalHeightBlendMode::Replace)
+                {
+                    decalData.m_heightFlags |= DecalHeightFlag_Replace;
+                }
+                else
+                {
+                    decalData.m_heightFlags &= ~DecalHeightFlag_Replace;
+                }
+                m_deviceBufferNeedsUpdate = true;
+            }
+            else
+            {
+                AZ_Warning("DecalTextureArrayFeatureProcessor", false, "Invalid handle passed to DecalTextureArrayFeatureProcessor::SetDecalHeight().");
+            }
+        }
+
+        const Data::Instance<RPI::StreamingImage>& DecalTextureArrayFeatureProcessor::GetDecalHeightMapArray(uint32_t textureArrayIndex) const
+        {
+            static const Data::Instance<RPI::StreamingImage> NoImage;
+            for (int iter = m_textureArrayList.begin(); iter != -1; iter = m_textureArrayList.next(iter))
+            {
+                if (static_cast<uint32_t>(iter) == textureArrayIndex)
+                {
+                    return m_textureArrayList[iter].second.GetPackedTexture(DecalMapType_Height);
+                }
+            }
+            return NoImage;
+        }
+
         void DecalTextureArrayFeatureProcessor::SetDecalTransform(DecalHandle handle, const AZ::Transform& world)
         {
             SetDecalTransform(handle, world, AZ::Vector3::CreateOne());
@@ -426,6 +463,7 @@ namespace AZ
 
             decalData.m_textureArrayIndex = DecalData::UnusedIndex;
             decalData.m_textureIndex = DecalData::UnusedIndex;
+            decalData.m_heightFlags &= ~DecalHeightFlag_HasHeightMap;
 
             m_deviceBufferNeedsUpdate = true;
         }
@@ -440,11 +478,12 @@ namespace AZ
             // Texture2DArray<float2> m_decalTextureArrayNormalMaps0;
             // Texture2DArray<float2> m_decalTextureArrayNormalMaps1;
             // Texture2DArray<float2> m_decalTextureArrayNormalMaps2;
-            static constexpr AZStd::array<AZStd::string_view, DecalMapType_Num> ShaderNames = { "m_decalTextureArrayDiffuse",
+            // Height maps are not in the view SRG; the screen space displacement pass binds them from GetDecalHeightMapArray().
+            static constexpr AZStd::array<AZStd::string_view, DecalMapType_NumInViewSrg> ShaderNames = { "m_decalTextureArrayDiffuse",
                                                                                        "m_decalTextureArrayNormalMaps" };
 
             const RHI::ShaderResourceGroupLayout* viewSrgLayout = RPI::RPISystemInterface::Get()->GetViewSrgLayout().get();
-            for (int mapType = 0; mapType < DecalMapType_Num; ++mapType)
+            for (uint32_t mapType = 0; mapType < DecalMapType_NumInViewSrg; ++mapType)
             {
                 for (int texArrayIdx = 0; texArrayIdx < NumTextureArrays; ++texArrayIdx)
                 {
@@ -519,14 +558,27 @@ namespace AZ
         void DecalTextureArrayFeatureProcessor::SetDecalTextureLocation(const DecalHandle& handle, const DecalLocation location)
         {
             AZ_Assert(handle.IsValid(), "SetDecalTextureLocation called with invalid handle");
-            m_decalData.GetData<0>(handle.GetIndex()).m_textureArrayIndex = location.textureArrayIndex;
-            m_decalData.GetData<0>(handle.GetIndex()).m_textureIndex = location.textureIndex;
+            DecalData& decalData = m_decalData.GetData<0>(handle.GetIndex());
+            decalData.m_textureArrayIndex = location.textureArrayIndex;
+            decalData.m_textureIndex = location.textureIndex;
+
+            // Materials only share a texture array when their map layouts match, so the array's layout says whether
+            // this decal's material has a height map.
+            const bool hasHeightMap = m_textureArrayList[location.textureArrayIndex].first.m_maps[DecalMapType_Height].m_format != RHI::Format::Unknown;
+            if (hasHeightMap)
+            {
+                decalData.m_heightFlags |= DecalHeightFlag_HasHeightMap;
+            }
+            else
+            {
+                decalData.m_heightFlags &= ~DecalHeightFlag_HasHeightMap;
+            }
             m_deviceBufferNeedsUpdate = true;
         }
 
         void DecalTextureArrayFeatureProcessor::SetPackedTexturesToSrg(const RPI::ViewPtr& view)
         {
-            for (int mapType = 0; mapType < DecalMapType_Num; ++mapType)
+            for (uint32_t mapType = 0; mapType < DecalMapType_NumInViewSrg; ++mapType)
             {
                 AZStd::bitset<NumTextureArrays> usedTextureArrayIndices;
                 int iter = m_textureArrayList.begin();

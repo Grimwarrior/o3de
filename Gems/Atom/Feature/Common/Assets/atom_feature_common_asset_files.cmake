@@ -20,6 +20,8 @@ set(FILES
     Materials/Pipelines/LowEndPipeline/Transparent_StandardLighting.azsli
     Materials/Pipelines/MainPipeline/ForwardPassVertexAndPixel.azsli
     Materials/Pipelines/MainPipeline/ForwardPass_BaseLighting.azsli
+    Materials/Pipelines/MainPipeline/ScreenSpaceDisplacementHeight.azsli
+    Materials/Pipelines/MainPipeline/ScreenSpaceDisplacementHeight.shader.template
     Materials/Pipelines/MainPipeline/ForwardPass_EnhancedLighting.azsli
     Materials/Pipelines/MainPipeline/ForwardPass_EnhancedLighting_CustomZ.azsli
     Materials/Pipelines/MainPipeline/ForwardPass_SkinLighting.azsli
@@ -84,6 +86,8 @@ set(FILES
     Materials/Types/StandardPBR_HandleOpacityMode.lua
     Materials/Types/StandardPBR_Metallic.lua
     Materials/Types/StandardPBR_ParallaxState.lua
+    Materials/Types/ScreenSpaceDisplacementState.lua
+    Materials/Types/MaterialInputs/ScreenSpaceDisplacementPropertyGroup.json
     Materials/Types/StandardPBR_Roughness.lua
     Passes/AoParent.pass
     Passes/AuxGeom.pass
@@ -105,6 +109,10 @@ set(FILES
     Passes/DebugOverlayParent.pass
     Passes/DebugRayTracingPass.pass
     Passes/DeferredFog.pass
+    Passes/ScreenSpaceDisplacementParent.pass
+    Passes/SsdComposite.pass
+    Passes/SsdHeight.pass
+    Passes/SsdHeightFinalize.pass
     Passes/Depth.pass
     Passes/DepthCheckerboard.pass
     Passes/DepthDownsample.pass
@@ -373,6 +381,7 @@ set(FILES
     ShaderLib/Atom/Features/RayTracing/RayTracingSrgs.azsl
     ShaderLib/Atom/Features/RayTracing/RayTracingSrgs.azsli
     ShaderLib/Atom/Features/RayTracing/RayTracingSrgs.shader
+    ShaderLib/Atom/Features/ScreenSpace/ScreenSpaceDisplacementCommon.azsli
     ShaderLib/Atom/Features/ScreenSpace/ScreenSpaceUtil.azsli
     ShaderLib/Atom/Features/ShaderQualityOptions.azsli
     ShaderLib/Atom/Features/Shadow/BicubicPcfFilters.azsli
@@ -465,6 +474,7 @@ set(FILES
     Shaders/Materials/MaterialFunctions/EvaluateTangentFrame.azsli
     Shaders/Materials/MaterialFunctions/MultilayerParallaxDepth.azsli
     Shaders/Materials/MaterialFunctions/ParallaxDepth.azsli
+    Shaders/Materials/MaterialFunctions/ScreenSpaceDisplacementHeight.azsli
     Shaders/Materials/MaterialFunctions/ParallaxShadowUtil.azsli
     Shaders/Materials/MaterialFunctions/StandardGetAlphaAndClip.azsli
     Shaders/Materials/MaterialFunctions/StandardTransformDetailUvs.azsli
@@ -682,6 +692,10 @@ set(FILES
     Shaders/Reflections/ReflectionScreenSpaceTrace.shader
     Shaders/SceneMaterialSrg.azsl
     Shaders/SceneMaterialSrg.shader
+    Shaders/ScreenSpaceDisplacement/SsdComposite.azsl
+    Shaders/ScreenSpaceDisplacement/SsdComposite.shader
+    Shaders/ScreenSpaceDisplacement/SsdHeightFinalize.azsl
+    Shaders/ScreenSpaceDisplacement/SsdHeightFinalize.shader
     Shaders/ScreenSpace/DeferredFog.azsl
     Shaders/ScreenSpace/DeferredFog.shader
     Shaders/ScreenSpace/MobileDeferredFog.shader

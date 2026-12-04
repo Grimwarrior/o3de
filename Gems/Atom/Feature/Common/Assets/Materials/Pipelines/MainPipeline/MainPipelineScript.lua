@@ -48,6 +48,13 @@ function MaterialTypeSetup(context)
         return true
     end
 
+    -- Opt-in: the material type's shader code must provide EvaluateScreenSpaceDisplacementHeight(). Only opaque and
+    -- cutout surfaces are in the depth prepass the height pass draws against.
+    buildScreenSpaceDisplacement = context:GetBuildSetting("screenSpaceDisplacement", "false") == "true"
+    if(buildScreenSpaceDisplacement and (buildOpaqueShader or buildCutoutShaders)) then
+        context:IncludeShader("ScreenSpaceDisplacementHeight")
+    end
+
     if(lightingModel == "Standard") then
         if(buildOpaqueShader) then
             context:IncludeShader("ForwardPass_StandardLighting")

@@ -18,6 +18,7 @@ namespace AZ
     {
         class MaterialAsset;
         class Buffer;
+        class StreamingImage;
     }
 
     namespace Render
@@ -49,10 +50,29 @@ namespace AZ
             // Do not use FLT_MAX as the sentinel -- squaring it for distance-squared compares overflows.
             float m_maxDrawDistance = 0.0f;
 
-            // Unused. Pads out to the 96 bytes [[pad_to(16)]] gives the shader-side struct.
-            AZStd::array<float, 3> m_padding{};
+            // Screen space displacement: the decal's height map (its material's "parallax.textureMap")
+            // contributes m_heightOffset + m_heightScale * height (meters, along the decal's +Z axis) to the
+            // screen space displacement height buffer. A scale and offset of zero leave the height untouched.
+            float m_heightScale = 0.0f;
+            float m_heightOffset = 0.0f;
+            // DecalHeightFlags. HasHeightMap is maintained by the feature processor from the decal's material.
+            uint32_t m_heightFlags = 0;
 
             static constexpr uint32_t UnusedIndex = std::numeric_limits< uint32_t>::max();
+        };
+
+        //! Bits of DecalData::m_heightFlags. Must match DecalStructures.azsli.
+        enum DecalHeightFlags : uint32_t
+        {
+            DecalHeightFlag_HasHeightMap = 1u << 0, //!< The decal's texture array has a packed height map.
+            DecalHeightFlag_Replace = 1u << 1,      //!< Blend toward the decal height instead of adding to the surface height.
+        };
+
+        //! How a decal's height combines with the height already under it.
+        enum class DecalHeightBlendMode : uint32_t
+        {
+            Add,     //!< Adds the decal height (cracks, bumps on top of the surface relief).
+            Replace, //!< Blends the height toward the decal height by the decal's opacity (puddles, flattened patches).
         };
 
         // This is uploaded as raw bytes, so it must match DecalStructures.azsli's Decal exactly. A
@@ -122,6 +142,16 @@ namespace AZ
 
             //! Sets the sort key for the decal. Decals with a larger sort key appear over top of smaller sort keys.
             virtual void SetDecalSortKey(DecalHandle handle, uint8_t sortKey) = 0;
+
+            //! Sets how the decal writes the screen space displacement height buffer. The height in meters is
+            //! offset + scale * (the material's "parallax.textureMap" value), along the decal's +Z axis.
+            virtual void SetDecalHeight(DecalHandle handle, float heightScale, float heightOffset, DecalHeightBlendMode blendMode) = 0;
+
+            //! Number of decal texture arrays. A decal's DecalData::m_textureArrayIndex is below this.
+            static constexpr uint32_t MaxDecalTextureArrays = 16;
+
+            //! Returns the packed height map array for one decal texture array, or null when its materials have none.
+            virtual const Data::Instance<RPI::StreamingImage>& GetDecalHeightMapArray(uint32_t textureArrayIndex) const = 0;
 
             //! Returns a GPU readable buffer containing the contiguous array of decals.
             virtual const Data::Instance<RPI::Buffer> GetDecalBuffer() const = 0;

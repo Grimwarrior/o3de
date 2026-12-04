@@ -23,7 +23,7 @@ namespace AZ
             if (auto serializeContext = azrtti_cast<AZ::SerializeContext*>(context))
             {
                 serializeContext->Class<DecalComponentConfig, ComponentConfig>()
-                    ->Version(2)
+                    ->Version(3)
                     ->Field("Attenuation Angle", &DecalComponentConfig::m_attenuationAngle)
                     ->Field("Opacity", &DecalComponentConfig::m_opacity)
                     ->Field("Normal Map Opacity", &DecalComponentConfig::m_normalMapOpacity)
@@ -32,6 +32,9 @@ namespace AZ
                     ->Field("Decal Color Factor", &DecalComponentConfig::m_decalColorFactor)
                     ->Field("Material", &DecalComponentConfig::m_materialAsset)
                     ->Field("Max Draw Distance", &DecalComponentConfig::m_maxDrawDistance)
+                    ->Field("Height Scale", &DecalComponentConfig::m_heightScale)
+                    ->Field("Height Offset", &DecalComponentConfig::m_heightOffset)
+                    ->Field("Height Replace", &DecalComponentConfig::m_heightReplace)
                 ;
             }
         }
@@ -58,6 +61,10 @@ namespace AZ
                     ->Event("SetNormalMapOpacity", &DecalRequestBus::Events::SetNormalMapOpacity)
                     ->Event("GetMaxDrawDistance", &DecalRequestBus::Events::GetMaxDrawDistance)
                     ->Event("SetMaxDrawDistance", &DecalRequestBus::Events::SetMaxDrawDistance)
+                    ->Event("GetHeightScale", &DecalRequestBus::Events::GetHeightScale)
+                    ->Event("SetHeightScale", &DecalRequestBus::Events::SetHeightScale)
+                    ->Event("GetHeightOffset", &DecalRequestBus::Events::GetHeightOffset)
+                    ->Event("SetHeightOffset", &DecalRequestBus::Events::SetHeightOffset)
                     ->Event("SetSortKey", &DecalRequestBus::Events::SetSortKey)
                     ->Event("GetSortKey", &DecalRequestBus::Events::GetSortKey)
                     ->Event("GetDecalColor", &DecalRequestBus::Events::GetDecalColor)
@@ -68,6 +75,8 @@ namespace AZ
                     ->VirtualProperty("Opacity", "GetOpacity", "SetOpacity")
                     ->VirtualProperty("NormalMapOpacity", "GetNormalMapOpacity", "SetNormalMapOpacity")
                     ->VirtualProperty("MaxDrawDistance", "GetMaxDrawDistance", "SetMaxDrawDistance")
+                    ->VirtualProperty("HeightScale", "GetHeightScale", "SetHeightScale")
+                    ->VirtualProperty("HeightOffset", "GetHeightOffset", "SetHeightOffset")
                     ->VirtualProperty("SortKey", "GetSortKey", "SetSortKey")
                     ->VirtualProperty("DecalColor", "GetDecalColor", "SetDecalColor")
                     ->VirtualProperty("DecalColorFactor", "GetDecalColorFactor", "SetDecalColorFactor")
@@ -171,6 +180,7 @@ namespace AZ
             OpacityChanged();
             NormalMapOpacityChanged();
             MaxDrawDistanceChanged();
+            HeightChanged();
             SortKeyChanged();
             DecalColorChanged();
             DecalColorFactorChanged();
@@ -243,6 +253,28 @@ namespace AZ
             MaxDrawDistanceChanged();
         }
 
+        float DecalComponentController::GetHeightScale() const
+        {
+            return m_configuration.m_heightScale;
+        }
+
+        void DecalComponentController::SetHeightScale(float heightScale)
+        {
+            m_configuration.m_heightScale = heightScale;
+            HeightChanged();
+        }
+
+        float DecalComponentController::GetHeightOffset() const
+        {
+            return m_configuration.m_heightOffset;
+        }
+
+        void DecalComponentController::SetHeightOffset(float heightOffset)
+        {
+            m_configuration.m_heightOffset = heightOffset;
+            HeightChanged();
+        }
+
         uint8_t DecalComponentController::GetSortKey() const
         {
             return m_configuration.m_sortKey;
@@ -305,6 +337,16 @@ namespace AZ
             if (m_featureProcessor)
             {
                 m_featureProcessor->SetDecalMaxDrawDistance(m_handle, m_configuration.m_maxDrawDistance);
+            }
+        }
+
+        void DecalComponentController::HeightChanged()
+        {
+            if (m_featureProcessor)
+            {
+                m_featureProcessor->SetDecalHeight(
+                    m_handle, m_configuration.m_heightScale, m_configuration.m_heightOffset,
+                    m_configuration.m_heightReplace ? DecalHeightBlendMode::Replace : DecalHeightBlendMode::Add);
             }
         }
 

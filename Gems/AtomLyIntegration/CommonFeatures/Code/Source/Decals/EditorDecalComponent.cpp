@@ -99,6 +99,28 @@ namespace AZ
                             QT_TRANSLATE_NOOP("AtomLyIntegration", "Distance from the camera beyond which the decal stops rendering. 0 means unlimited."))
                         ->Attribute(AZ::Edit::Attributes::Min, 0.f)
                         ->Attribute(AZ::Edit::Attributes::Suffix, " m")
+
+                        ->ClassElement(AZ::Edit::ClassElements::Group, QT_TRANSLATE_NOOP("AtomLyIntegration", "Screen Space Displacement"))
+                        ->Attribute(AZ::Edit::Attributes::AutoExpand, true)
+                        ->DataElement(AZ::Edit::UIHandlers::Default, &DecalComponentConfig::m_heightScale,
+                            QT_TRANSLATE_NOOP("AtomLyIntegration", "Height Scale"),
+                            QT_TRANSLATE_NOOP("AtomLyIntegration", "Height in meters that a white texel of the material's Displacement height map "
+                                "adds along the decal's +Z axis. Negative values cut in (potholes, cracks). Needs r_ssdEnable."))
+                        ->Attribute(AZ::Edit::Attributes::SoftMin, -0.5f)
+                        ->Attribute(AZ::Edit::Attributes::SoftMax, 0.5f)
+                        ->Attribute(AZ::Edit::Attributes::Step, 0.005f)
+                        ->Attribute(AZ::Edit::Attributes::Suffix, " m")
+                        ->DataElement(AZ::Edit::UIHandlers::Default, &DecalComponentConfig::m_heightOffset,
+                            QT_TRANSLATE_NOOP("AtomLyIntegration", "Height Offset"),
+                            QT_TRANSLATE_NOOP("AtomLyIntegration", "Height in meters added wherever the decal is opaque, with or without a height map."))
+                        ->Attribute(AZ::Edit::Attributes::SoftMin, -0.5f)
+                        ->Attribute(AZ::Edit::Attributes::SoftMax, 0.5f)
+                        ->Attribute(AZ::Edit::Attributes::Step, 0.005f)
+                        ->Attribute(AZ::Edit::Attributes::Suffix, " m")
+                        ->DataElement(AZ::Edit::UIHandlers::CheckBox, &DecalComponentConfig::m_heightReplace,
+                            QT_TRANSLATE_NOOP("AtomLyIntegration", "Replace Height"),
+                            QT_TRANSLATE_NOOP("AtomLyIntegration", "Blend the surface height toward the decal height by the decal's opacity, "
+                                "flattening the relief under it (puddles). Off adds the decal height to the surface height."))
                         ;
                 }
             }

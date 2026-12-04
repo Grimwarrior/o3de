@@ -119,6 +119,9 @@
             { 
                 "$import": "MaterialInputs/ParallaxPropertyGroup.json"
             },
+            {
+                "$import": "MaterialInputs/ScreenSpaceDisplacementPropertyGroup.json"
+            },
             { 
                 "$import": "MaterialInputs/OpacityPropertyGroup.json"
             },
@@ -141,5 +144,9 @@
     "uvNameMap": {
         "UV0": "Tiled",
         "UV1": "Unwrapped"
+    },
+    "buildSettings": {
+        // Builds the material pipeline's screen space displacement height shader (EvaluateScreenSpaceDisplacementHeight).
+        "screenSpaceDisplacement": "true"
     }
 }

@@ -99,6 +99,12 @@
             "shader": "../Common/MeshMotionVector.shader.template",
             "azsli": "../Common/MeshMotionVector.azsli",
             "tag": "meshMotionVector"
+        },
+        // Screen space displacement height, only for material types with the "screenSpaceDisplacement" build setting.
+        {
+            "shader": "./ScreenSpaceDisplacementHeight.shader.template",
+            "azsli": "./ScreenSpaceDisplacementHeight.azsli",
+            "tag": "ssdHeight"
         }
     ],
     "runtime": {
@@ -130,6 +136,11 @@
             },
             {
                 "name": "hasPerPixelClip",
+                "type": "Bool",
+                "defaultValue": false
+            },
+            {
+                "name": "hasScreenSpaceDisplacement",
                 "type": "Bool",
                 "defaultValue": false
             }

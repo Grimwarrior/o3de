@@ -35,6 +35,13 @@ namespace AZ
             float m_decalColorFactor = 1.0f;
             // Zero means unlimited, and is the default so existing content isn't affected.
             float m_maxDrawDistance = 0.0f;
+
+            // Screen space displacement height, in meters along the decal's +Z axis: offset + scale * the material's
+            // "parallax.textureMap". Both zero (the default) leave the height buffer untouched.
+            float m_heightScale = 0.0f;
+            float m_heightOffset = 0.0f;
+            // Blend the surface height toward the decal height (puddles, flattened patches) instead of adding to it.
+            bool m_heightReplace = false;
         };
     }
 }

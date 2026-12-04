@@ -1,0 +1,354 @@
+/*
+ * Copyright (c) Contributors to the Open 3D Engine Project.
+ * For complete copyright and license terms please see the LICENSE at the root of this distribution.
+ *
+ * SPDX-License-Identifier: Apache-2.0 OR MIT
+ *
+ */
+
+// Screen space displacement, step 2 of 3 (after the "ssdHeight" mesh pass, before SsdComposite):
+//  - adds the heights of decals that have one (Decal component Height Scale / Height Offset) to the height buffer,
+//  - copies the depth buffer, because the composite rewrites it,
+//  - writes the largest |height| of each 8x8 tile, so the composite can skip flat areas cheaply.
+// Decals are culled per 8x8 tile on the GPU against the tile's world space bounds.
+
+#include <Atom/Features/SrgSemantics.azsli>
+
+#include <scenesrg_all.srgi>
+#include <viewsrg_all.srgi>
+
+#include <Atom/Features/MatrixUtility.azsli>
+#include <Atom/Features/ScreenSpace/ScreenSpaceUtil.azsli>
+#include <Atom/Features/ScreenSpace/ScreenSpaceDisplacementCommon.azsli>
+
+#define TILE_SIZE 8
+#define TILE_PIXELS (TILE_SIZE * TILE_SIZE)
+#define MAX_TILE_DECALS 32
+#define FLT_BIG 3.0e38
+
+ShaderResourceGroup PassSrg : SRG_PerPass
+{
+    RWTexture2D<float4> m_height;
+    Texture2D<float2> m_depth;
+    RWTexture2D<float> m_depthCopy;
+    RWTexture2D<float> m_tileMax;
+
+    // Packed decal height maps, one per decal texture array (Decal::m_textureArrayIndex); bound from C++.
+    Texture2DArray<float4> m_decalHeightMaps0;
+    Texture2DArray<float4> m_decalHeightMaps1;
+    Texture2DArray<float4> m_decalHeightMaps2;
+    Texture2DArray<float4> m_decalHeightMaps3;
+    Texture2DArray<float4> m_decalHeightMaps4;
+    Texture2DArray<float4> m_decalHeightMaps5;
+    Texture2DArray<float4> m_decalHeightMaps6;
+    Texture2DArray<float4> m_decalHeightMaps7;
+    Texture2DArray<float4> m_decalHeightMaps8;
+    Texture2DArray<float4> m_decalHeightMaps9;
+    Texture2DArray<float4> m_decalHeightMaps10;
+    Texture2DArray<float4> m_decalHeightMaps11;
+    Texture2DArray<float4> m_decalHeightMaps12;
+    Texture2DArray<float4> m_decalHeightMaps13;
+    Texture2DArray<float4> m_decalHeightMaps14;
+    Texture2DArray<float4> m_decalHeightMaps15;
+
+    // Set from C++: 0 skips decals (r_ssdDecals).
+    uint m_enableDecals;
+
+    Sampler LinearSampler
+    {
+        MinFilter = Linear;
+        MagFilter = Linear;
+        MipFilter = Linear;
+        AddressU = Clamp;
+        AddressV = Clamp;
+        AddressW = Clamp;
+    };
+}
+
+// Case body: samples texture array @tex at uvw with a mip level picked from uvPerPixel (uv change per screen pixel).
+#define SSD_SAMPLE_ARRAY(tex) \
+    { \
+        uint w, h, elements, mips; \
+        tex.GetDimensions(0, w, h, elements, mips); \
+        const float lod = log2(max(uvPerPixel * float(max(w, h)), 1e-6)); \
+        return tex.SampleLevel(PassSrg::LinearSampler, uvw, lod); \
+    }
+
+float4 SampleDecalDiffuse(uint arrayIndex, float3 uvw, float uvPerPixel)
+{
+    switch (arrayIndex)
+    {
+        case 0: SSD_SAMPLE_ARRAY(ViewSrg::m_decalTextureArrayDiffuse0)
+        case 1: SSD_SAMPLE_ARRAY(ViewSrg::m_decalTextureArrayDiffuse1)
+        case 2: SSD_SAMPLE_ARRAY(ViewSrg::m_decalTextureArrayDiffuse2)
+        case 3: SSD_SAMPLE_ARRAY(ViewSrg::m_decalTextureArrayDiffuse3)
+        case 4: SSD_SAMPLE_ARRAY(ViewSrg::m_decalTextureArrayDiffuse4)
+        case 5: SSD_SAMPLE_ARRAY(ViewSrg::m_decalTextureArrayDiffuse5)
+        case 6: SSD_SAMPLE_ARRAY(ViewSrg::m_decalTextureArrayDiffuse6)
+        case 7: SSD_SAMPLE_ARRAY(ViewSrg::m_decalTextureArrayDiffuse7)
+        case 8: SSD_SAMPLE_ARRAY(ViewSrg::m_decalTextureArrayDiffuse8)
+        case 9: SSD_SAMPLE_ARRAY(ViewSrg::m_decalTextureArrayDiffuse9)
+        case 10: SSD_SAMPLE_ARRAY(ViewSrg::m_decalTextureArrayDiffuse10)
+        case 11: SSD_SAMPLE_ARRAY(ViewSrg::m_decalTextureArrayDiffuse11)
+        case 12: SSD_SAMPLE_ARRAY(ViewSrg::m_decalTextureArrayDiffuse12)
+        case 13: SSD_SAMPLE_ARRAY(ViewSrg::m_decalTextureArrayDiffuse13)
+        case 14: SSD_SAMPLE_ARRAY(ViewSrg::m_decalTextureArrayDiffuse14)
+        case 15: SSD_SAMPLE_ARRAY(ViewSrg::m_decalTextureArrayDiffuse15)
+    }
+    return float4(0, 0, 0, 0);
+}
+
+float4 SampleDecalHeight(uint arrayIndex, float3 uvw, float uvPerPixel)
+{
+    switch (arrayIndex)
+    {
+        case 0: SSD_SAMPLE_ARRAY(PassSrg::m_decalHeightMaps0)
+        case 1: SSD_SAMPLE_ARRAY(PassSrg::m_decalHeightMaps1)
+        case 2: SSD_SAMPLE_ARRAY(PassSrg::m_decalHeightMaps2)
+        case 3: SSD_SAMPLE_ARRAY(PassSrg::m_decalHeightMaps3)
+        case 4: SSD_SAMPLE_ARRAY(PassSrg::m_decalHeightMaps4)
+        case 5: SSD_SAMPLE_ARRAY(PassSrg::m_decalHeightMaps5)
+        case 6: SSD_SAMPLE_ARRAY(PassSrg::m_decalHeightMaps6)
+        case 7: SSD_SAMPLE_ARRAY(PassSrg::m_decalHeightMaps7)
+        case 8: SSD_SAMPLE_ARRAY(PassSrg::m_decalHeightMaps8)
+        case 9: SSD_SAMPLE_ARRAY(PassSrg::m_decalHeightMaps9)
+        case 10: SSD_SAMPLE_ARRAY(PassSrg::m_decalHeightMaps10)
+        case 11: SSD_SAMPLE_ARRAY(PassSrg::m_decalHeightMaps11)
+        case 12: SSD_SAMPLE_ARRAY(PassSrg::m_decalHeightMaps12)
+        case 13: SSD_SAMPLE_ARRAY(PassSrg::m_decalHeightMaps13)
+        case 14: SSD_SAMPLE_ARRAY(PassSrg::m_decalHeightMaps14)
+        case 15: SSD_SAMPLE_ARRAY(PassSrg::m_decalHeightMaps15)
+    }
+    return float4(0, 0, 0, 0);
+}
+
+// Whether a decal writes any height at all.
+bool DecalHasHeight(Decal decal)
+{
+    if (decal.m_textureArrayIndex == 0xFFFFFFFF)
+    {
+        return false; // no material yet
+    }
+    const bool hasMapHeight = (decal.m_heightFlags & DECAL_HEIGHT_FLAG_HAS_HEIGHT_MAP) != 0 && decal.m_heightScale != 0.0;
+    return hasMapHeight || decal.m_heightOffset != 0.0;
+}
+
+float3 PixelWorldPosition(int2 pixel, float rawDepth, float2 dimensions)
+{
+    return WorldPositionFromDepthBuffer((float2(pixel) + 0.5) / dimensions, rawDepth).xyz;
+}
+
+groupshared float3 gs_boundsMin[TILE_PIXELS];
+groupshared float3 gs_boundsMax[TILE_PIXELS];
+groupshared float gs_maxHeight[TILE_PIXELS];
+groupshared uint gs_decalCount;
+groupshared uint gs_decals[MAX_TILE_DECALS];
+
+[numthreads(TILE_SIZE, TILE_SIZE, 1)]
+void MainCS(uint3 dispatchId : SV_DispatchThreadID, uint3 groupId : SV_GroupID, uint groupIndex : SV_GroupIndex)
+{
+    uint2 dims;
+    PassSrg::m_height.GetDimensions(dims.x, dims.y);
+    const float2 dimensions = float2(dims);
+
+    const int2 pixel = int2(dispatchId.xy);
+    const bool inside = all(dispatchId.xy < dims);
+
+    const float rawDepth = inside ? PassSrg::m_depth.Load(int3(pixel, 0)).r : 0.0;
+    // Reversed depth: 0 is the far plane (sky).
+    const bool hasGeometry = rawDepth > 0.0;
+    const float3 positionWS = hasGeometry ? PixelWorldPosition(pixel, rawDepth, dimensions) : float3(0, 0, 0);
+
+    float4 heightData = inside ? PassSrg::m_height[pixel] : float4(0, 0, 0, 0);
+    const float4 originalHeightData = heightData;
+
+    if (inside)
+    {
+        PassSrg::m_depthCopy[pixel] = rawDepth;
+    }
+
+    // ---- Decals ----
+    if (PassSrg::m_enableDecals != 0 && ViewSrg::m_decalCount > 0)
+    {
+        // Tile bounds in world space.
+        gs_boundsMin[groupIndex] = hasGeometry ? positionWS : float3(FLT_BIG, FLT_BIG, FLT_BIG);
+        gs_boundsMax[groupIndex] = hasGeometry ? positionWS : float3(-FLT_BIG, -FLT_BIG, -FLT_BIG);
+        if (groupIndex == 0)
+        {
+            gs_decalCount = 0;
+        }
+        GroupMemoryBarrierWithGroupSync();
+
+        [unroll]
+        for (uint stride = TILE_PIXELS / 2; stride > 0; stride >>= 1)
+        {
+            if (groupIndex < stride)
+            {
+                gs_boundsMin[groupIndex] = min(gs_boundsMin[groupIndex], gs_boundsMin[groupIndex + stride]);
+                gs_boundsMax[groupIndex] = max(gs_boundsMax[groupIndex], gs_boundsMax[groupIndex + stride]);
+            }
+            GroupMemoryBarrierWithGroupSync();
+        }
+
+        const float3 tileMin = gs_boundsMin[0];
+        const float3 tileMax = gs_boundsMax[0];
+        const bool tileHasGeometry = all(tileMin <= tileMax);
+
+        // Each thread tests every 64th decal's world bounds against the tile.
+        if (tileHasGeometry)
+        {
+            for (uint decalIndex = groupIndex; decalIndex < ViewSrg::m_decalCount; decalIndex += TILE_PIXELS)
+            {
+                const Decal decal = ViewSrg::m_decals[decalIndex];
+                if (!DecalHasHeight(decal))
+                {
+                    continue;
+                }
+                if (decal.m_maxDrawDistance > 0.0 &&
+                    distance(decal.m_position, ViewSrg::m_worldPosition) > decal.m_maxDrawDistance)
+                {
+                    continue;
+                }
+
+                const float3x3 rotation = float3x3(MatrixFromQuaternion(real4(decal.m_quaternion)));
+                const float3 extent = mul(abs(rotation), decal.m_halfSize);
+                const float3 decalMin = decal.m_position - extent;
+                const float3 decalMax = decal.m_position + extent;
+                if (any(decalMax < tileMin) || any(decalMin > tileMax))
+                {
+                    continue;
+                }
+
+                uint slot;
+                InterlockedAdd(gs_decalCount, 1, slot);
+                if (slot < MAX_TILE_DECALS)
+                {
+                    gs_decals[slot] = decalIndex;
+                }
+            }
+        }
+        GroupMemoryBarrierWithGroupSync();
+
+        // Sort the tile's decals by sort key, then index, so overlapping "Replace" decals blend in a stable order.
+        const uint decalCount = min(gs_decalCount, MAX_TILE_DECALS);
+        if (groupIndex == 0)
+        {
+            for (uint i = 1; i < decalCount; ++i)
+            {
+                const uint item = gs_decals[i];
+                const uint itemKey = ViewSrg::m_decals[item].m_sortKeyPacked & 0xFF;
+                int j = int(i) - 1;
+                while (j >= 0)
+                {
+                    const uint other = gs_decals[j];
+                    const uint otherKey = ViewSrg::m_decals[other].m_sortKeyPacked & 0xFF;
+                    if (otherKey < itemKey || (otherKey == itemKey && other < item))
+                    {
+                        break;
+                    }
+                    gs_decals[j + 1] = other;
+                    --j;
+                }
+                gs_decals[j + 1] = item;
+            }
+        }
+        GroupMemoryBarrierWithGroupSync();
+
+        if (inside && hasGeometry && decalCount > 0)
+        {
+            // Size of this pixel at its depth, for picking decal texture mips.
+            const float distanceToCamera = distance(positionWS, ViewSrg::m_worldPosition);
+            const float pixelSize = distanceToCamera * 2.0 / (abs(ViewSrg::m_projectionMatrix[1][1]) * dimensions.y);
+
+            // Surface normal for the decal's angle attenuation: the height buffer's direction where a surface wrote
+            // one, else from the depth of the neighbouring pixels.
+            float3 surfaceNormal;
+            if (heightData.a > 0.0)
+            {
+                surfaceNormal = SsdDecodeDirection(heightData.gb);
+            }
+            else
+            {
+                const int2 right = min(pixel + int2(1, 0), int2(dims) - 1);
+                const int2 down = min(pixel + int2(0, 1), int2(dims) - 1);
+                const float3 positionRight = PixelWorldPosition(right, PassSrg::m_depth.Load(int3(right, 0)).r, dimensions);
+                const float3 positionDown = PixelWorldPosition(down, PassSrg::m_depth.Load(int3(down, 0)).r, dimensions);
+                surfaceNormal = normalize(cross(positionDown - positionWS, positionRight - positionWS));
+                surfaceNormal = dot(surfaceNormal, ViewSrg::m_worldPosition - positionWS) < 0.0 ? -surfaceNormal : surfaceNormal;
+            }
+
+            for (uint i = 0; i < decalCount; ++i)
+            {
+                const Decal decal = ViewSrg::m_decals[gs_decals[i]];
+                const float3x3 rotation = float3x3(MatrixFromQuaternion(real4(decal.m_quaternion)));
+                const float3 localPosition = mul(transpose(rotation), positionWS - decal.m_position);
+                const float3 decalUVW = localPosition / decal.m_halfSize;
+                if (any(abs(decalUVW) > 1.0))
+                {
+                    continue;
+                }
+
+                // Same mapping as ApplyDecal() in PBR/Decals.azsli.
+                const float3 uvw = float3(decalUVW.x * 0.5 + 0.5, -decalUVW.y * 0.5 + 0.5, decal.m_textureIndex);
+                const float uvPerPixel = pixelSize / (2.0 * max(decal.m_halfSize.x, decal.m_halfSize.y));
+
+                const float3 decalUp = float3(rotation[0][2], rotation[1][2], rotation[2][2]);
+                const float facing = clamp(dot(surfaceNormal, decalUp), 0.55, 1.0);
+                const float attenuation = lerp(1.0, smoothstep(0.55, 1.0, facing), decal.m_angleAttenuation);
+
+                const float alpha = SampleDecalDiffuse(decal.m_textureArrayIndex, uvw, uvPerPixel).a;
+                const float weight = saturate(alpha * decal.m_opacity * attenuation);
+                if (weight <= 0.0)
+                {
+                    continue;
+                }
+
+                float decalHeight = decal.m_heightOffset;
+                if ((decal.m_heightFlags & DECAL_HEIGHT_FLAG_HAS_HEIGHT_MAP) != 0)
+                {
+                    decalHeight += decal.m_heightScale * SampleDecalHeight(decal.m_textureArrayIndex, uvw, uvPerPixel).r;
+                }
+
+                if ((decal.m_heightFlags & DECAL_HEIGHT_FLAG_REPLACE) != 0)
+                {
+                    heightData.r = lerp(heightData.r, decalHeight, weight);
+                }
+                else
+                {
+                    heightData.r += decalHeight * weight;
+                }
+
+                // A surface without its own height gets displaced along the decal's axis.
+                if (heightData.a <= 0.0)
+                {
+                    heightData.gb = SsdEncodeDirection(decalUp);
+                }
+                heightData.a = max(heightData.a, weight);
+            }
+
+            if (any(heightData != originalHeightData))
+            {
+                PassSrg::m_height[pixel] = heightData;
+            }
+        }
+    }
+
+    // ---- Tile maximum |height| ----
+    gs_maxHeight[groupIndex] = (inside && heightData.a > 0.0) ? abs(heightData.r) : 0.0;
+    GroupMemoryBarrierWithGroupSync();
+
+    [unroll]
+    for (uint stride = TILE_PIXELS / 2; stride > 0; stride >>= 1)
+    {
+        if (groupIndex < stride)
+        {
+            gs_maxHeight[groupIndex] = max(gs_maxHeight[groupIndex], gs_maxHeight[groupIndex + stride]);
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+
+    if (groupIndex == 0)
+    {
+        PassSrg::m_tileMax[groupId.xy] = gs_maxHeight[0];
+    }
+}

@@ -32,6 +32,8 @@ namespace AZ
                     return AZ_NAME_LITERAL("baseColor.textureMap");
                 case DecalMapType_Normal:
                     return AZ_NAME_LITERAL("normal.textureMap");
+                case DecalMapType_Height:
+                    return AZ_NAME_LITERAL("parallax.textureMap");
                 default:
                     return AZ_NAME_LITERAL("");
                 }
@@ -52,7 +54,9 @@ namespace AZ
             }
 
             // Extract exactly which texture asset we need to load from the given material and map type (diffuse, normal, etc).
-            static AZ::Data::Asset<AZ::RPI::StreamingImageAsset> GetStreamingImageAsset(AZ::RPI::MaterialAsset& materialAsset, const AZ::Name& propertyName)
+            // @warnIfMissing false keeps quiet about optional maps (a material without a height map is normal).
+            static AZ::Data::Asset<AZ::RPI::StreamingImageAsset> GetStreamingImageAsset(
+                AZ::RPI::MaterialAsset& materialAsset, const AZ::Name& propertyName, bool warnIfMissing = true)
             {
                 if (!materialAsset.IsReady())
                 {
@@ -64,7 +68,7 @@ namespace AZ
                 const AZ::RPI::MaterialPropertyIndex propertyIndex = materialLayout->FindPropertyIndex(propertyName);
                 if (propertyIndex.IsNull())
                 {
-                    AZ_Warning("DecalTextureArray", false, "Unable to find material property with the name: %s", propertyName.GetCStr());
+                    AZ_Warning("DecalTextureArray", !warnIfMissing, "Unable to find material property with the name: %s", propertyName.GetCStr());
                     return {};
                 }
 
@@ -81,18 +85,24 @@ namespace AZ
                 }
                 else
                 {
-                    AZ_Warning("DecalTextureArray", false, "Material property: %s does not have a valid asset Id", propertyName.GetCStr());
+                    AZ_Warning("DecalTextureArray", !warnIfMissing, "Material property: %s does not have a valid asset Id", propertyName.GetCStr());
                     return {};
                 }
                 return Data::static_pointer_cast<AZ::RPI::StreamingImageAsset>(imageAsset);
             }
 
-            static AZ::Data::Asset<AZ::RPI::StreamingImageAsset> GetStreamingImageAsset(const AZ::Data::Asset<Data::AssetData> materialAssetData, const AZ::Name& propertyName)
+            static AZ::Data::Asset<AZ::RPI::StreamingImageAsset> GetStreamingImageAsset(
+                const AZ::Data::Asset<Data::AssetData> materialAssetData, const AZ::Name& propertyName, bool warnIfMissing = true)
             {
                 AZ_Assert(materialAssetData->IsReady(), "GetStreamingImageAsset() called with AssetData that is not ready.");
                 AZ::RPI::MaterialAsset* materialAsset = materialAssetData.GetAs<AZ::RPI::MaterialAsset>();
-                return GetStreamingImageAsset(*materialAsset, propertyName);
+                return GetStreamingImageAsset(*materialAsset, propertyName, warnIfMissing);
             }
+        }
+
+        bool DecalTextureArray::IsOptionalMap(const DecalMapType mapType)
+        {
+            return mapType == DecalMapType_Height;
         }
 
         DecalTextureArray::PackingLayout DecalTextureArray::GetPackingLayout(AZ::RPI::MaterialAsset& materialAsset)
@@ -102,7 +112,7 @@ namespace AZ
             for (int i = 0; i < DecalMapType_Num; ++i)
             {
                 const auto mapType = aznumeric_cast<DecalMapType>(i);
-                const auto& imageAsset = GetStreamingImageAsset(materialAsset, GetMapName(mapType));
+                const auto& imageAsset = GetStreamingImageAsset(materialAsset, GetMapName(mapType), !IsOptionalMap(mapType));
                 if (imageAsset.IsReady())
                 {
                     const RHI::ImageDescriptor& descriptor = imageAsset->GetImageDescriptor();
@@ -227,7 +237,12 @@ namespace AZ
                 const DecalMapType mapType = aznumeric_cast<DecalMapType>(i);
                 if (!AreAllTextureMapsPresent(mapType))
                 {
-                    AZ_Warning("DecalTextureArray", false, "Missing decal texture maps for %s. Please make sure all maps of this type are present.\n", GetMapName(mapType).GetCStr());
+                    // Materials share an array only when their map layouts match, so an optional map is either in
+                    // every slice or in none; none is the normal case and needs no warning.
+                    AZ_Warning(
+                        "DecalTextureArray", IsOptionalMap(mapType),
+                        "Missing decal texture maps for %s. Please make sure all maps of this type are present.\n",
+                        GetMapName(mapType).GetCStr());
                     m_textureArrayPacked[i] = nullptr;
                     continue;
                 }
@@ -361,7 +376,7 @@ namespace AZ
 
         bool DecalTextureArray::IsTextureMapPresentInMaterial(const MaterialData& materialData, const DecalMapType mapType) const
         {
-            return GetStreamingImageAsset(materialData.m_materialAssetData, GetMapName(mapType)).IsReady();
+            return GetStreamingImageAsset(materialData.m_materialAssetData, GetMapName(mapType), !IsOptionalMap(mapType)).IsReady();
         }
 
         void DecalTextureArray::ClearAssets()

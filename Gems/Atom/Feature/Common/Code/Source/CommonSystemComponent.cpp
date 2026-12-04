@@ -83,6 +83,7 @@
 #include <PostProcessing/WhiteBalancePass.h>
 #include <RayTracing/RayTracingFeatureProcessor.h>
 #include <ScreenSpace/DeferredFogPass.h>
+#include <ScreenSpace/ScreenSpaceDisplacementPasses.h>
 #include <Shadows/ProjectedShadowFeatureProcessor.h>
 #include <Silhouette/SilhouetteCompositePass.h>
 #include <Silhouette/SilhouetteFeatureProcessor.h>
@@ -325,6 +326,11 @@ namespace AZ
 
             // Deferred Fog
             passSystem->AddPassCreator(Name("DeferredFogPass"), &DeferredFogPass::Create);
+
+            // Screen space displacement
+            passSystem->AddPassCreator(Name("ScreenSpaceDisplacementParentPass"), &ScreenSpaceDisplacementParentPass::Create);
+            passSystem->AddPassCreator(Name("SsdHeightFinalizePass"), &SsdHeightFinalizePass::Create);
+            passSystem->AddPassCreator(Name("SsdCompositePass"), &SsdCompositePass::Create);
 
             // Add SilhouetteComposite pass
             passSystem->AddPassCreator(Name("SilhouetteCompositePass"), &SilhouetteCompositePass::Create);

@@ -1,0 +1,92 @@
+{
+    "Type": "JsonSerialization",
+    "Version": 1,
+    "ClassName": "PassAsset",
+    "ClassData": {
+        "PassTemplate": {
+            // Shifts the lit opaque image by the height buffer (searching along the screen space displacement direction),
+            // writes the displaced depth, and darkens displaced pixels with screen space contact shadows.
+            "Name": "SsdCompositeTemplate",
+            "PassClass": "SsdCompositePass",
+            "Slots": [
+                {
+                    "Name": "ColorInput",
+                    "SlotType": "Input",
+                    "ShaderInputName": "m_color",
+                    "ScopeAttachmentUsage": "Shader"
+                },
+                {
+                    "Name": "Height",
+                    "SlotType": "Input",
+                    "ShaderInputName": "m_height",
+                    "ScopeAttachmentUsage": "Shader"
+                },
+                {
+                    "Name": "DepthCopy",
+                    "SlotType": "Input",
+                    "ShaderInputName": "m_depthCopy",
+                    "ScopeAttachmentUsage": "Shader"
+                },
+                {
+                    "Name": "TileMax",
+                    "SlotType": "Input",
+                    "ShaderInputName": "m_tileMax",
+                    "ScopeAttachmentUsage": "Shader"
+                },
+                {
+                    "Name": "DepthStencil",
+                    "SlotType": "InputOutput",
+                    "ScopeAttachmentUsage": "DepthStencil",
+                    "LoadStoreAction": {
+                        "LoadAction": "Load",
+                        "StoreAction": "Store",
+                        "LoadActionStencil": "Load",
+                        "StoreActionStencil": "Store"
+                    }
+                },
+                {
+                    "Name": "ColorOutput",
+                    "SlotType": "Output",
+                    "ScopeAttachmentUsage": "RenderTarget",
+                    "LoadStoreAction": {
+                        "LoadAction": "DontCare"
+                    }
+                }
+            ],
+            "ImageAttachments": [
+                {
+                    "Name": "DisplacedColor",
+                    "SizeSource": {
+                        "Source": {
+                            "Pass": "This",
+                            "Attachment": "ColorInput"
+                        }
+                    },
+                    "FormatSource": {
+                        "Pass": "This",
+                        "Attachment": "ColorInput"
+                    },
+                    "ImageDescriptor": {
+                        "SharedQueueMask": "Graphics"
+                    }
+                }
+            ],
+            "Connections": [
+                {
+                    "LocalSlot": "ColorOutput",
+                    "AttachmentRef": {
+                        "Pass": "This",
+                        "Attachment": "DisplacedColor"
+                    }
+                }
+            ],
+            "PassData": {
+                "$type": "FullscreenTrianglePassData",
+                "ShaderAsset": {
+                    "FilePath": "Shaders/ScreenSpaceDisplacement/SsdComposite.shader"
+                },
+                "BindViewSrg": true
+            }
+        }
+    }
+}

@@ -1,0 +1,25 @@
+{
+    "Source" : "",
+
+    // Draws over the depth prepass: only the visible surface writes its height, and the depth stays untouched.
+    "DepthStencilState" : {
+        "Depth" : { "Enable" : true, "CompareFunc" : "GreaterEqual", "WriteMask" : "Zero" }
+    },
+
+    "ProgramSettings" :
+    {
+        "EntryPoints":
+        [
+            {
+                "name": "VertexShader",
+                "type" : "Vertex"
+            },
+            {
+              "name": "PixelShader",
+              "type": "Fragment"
+            }
+        ]
+    },
+
+    "DrawList" : "ssdHeight"
+}

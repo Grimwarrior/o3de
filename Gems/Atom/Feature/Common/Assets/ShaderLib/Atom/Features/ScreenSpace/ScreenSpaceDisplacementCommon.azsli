@@ -1,0 +1,41 @@
+/*
+ * Copyright (c) Contributors to the Open 3D Engine Project.
+ * For complete copyright and license terms please see the LICENSE at the root of this distribution.
+ *
+ * SPDX-License-Identifier: Apache-2.0 OR MIT
+ *
+ */
+
+#pragma once
+
+// Screen space displacement height buffer (RGBA16F), written by the material pipeline's "ssdHeight" shaders and by
+// decals, read by the displacement composite:
+//   R  = height in meters along the displacement direction (signed)
+//   GB = displacement direction (world space unit vector), octahedral encoded in [-1, 1]
+//   A  = coverage: 1 where a displaceable surface or a height decal wrote the pixel, 0 elsewhere
+
+float2 SsdOctWrap(float2 v)
+{
+    return (1.0 - abs(v.yx)) * float2(v.x >= 0.0 ? 1.0 : -1.0, v.y >= 0.0 ? 1.0 : -1.0);
+}
+
+float2 SsdEncodeDirection(float3 n)
+{
+    n /= (abs(n.x) + abs(n.y) + abs(n.z));
+    n.xy = n.z >= 0.0 ? n.xy : SsdOctWrap(n.xy);
+    return n.xy;
+}
+
+float3 SsdDecodeDirection(float2 e)
+{
+    float3 n = float3(e.x, e.y, 1.0 - abs(e.x) - abs(e.y));
+    float t = saturate(-n.z);
+    n.x += n.x >= 0.0 ? -t : t;
+    n.y += n.y >= 0.0 ? -t : t;
+    return normalize(n);
+}
+
+float4 SsdPackHeight(float height, float3 directionWS, float coverage)
+{
+    return float4(height, SsdEncodeDirection(directionWS), coverage);
+}

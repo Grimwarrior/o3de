@@ -214,6 +214,35 @@
                     ]
                 },
                 {
+                    // Shifts the lit opaque image and the depth by the heights that materials and decals write
+                    // (see ScreenSpaceDisplacementParent.pass); passes the image through when r_ssdEnable is off.
+                    "Name": "ScreenSpaceDisplacementPass",
+                    "TemplateName": "ScreenSpaceDisplacementParentTemplate",
+                    "Connections": [
+                        {
+                            "LocalSlot": "ColorInput",
+                            "AttachmentRef": {
+                                "Pass": "OpaquePass",
+                                "Attachment": "Output"
+                            }
+                        },
+                        {
+                            "LocalSlot": "DepthMSAA",
+                            "AttachmentRef": {
+                                "Pass": "DepthPrePass",
+                                "Attachment": "DepthMSAA"
+                            }
+                        },
+                        {
+                            "LocalSlot": "Depth",
+                            "AttachmentRef": {
+                                "Pass": "DepthPrePass",
+                                "Attachment": "Depth"
+                            }
+                        }
+                    ]
+                },
+                {
                     "Name": "TransparentPass",
                     "TemplateName": "TransparentParentTemplate",
                     "Connections": [
@@ -269,14 +298,14 @@
                         {
                             "LocalSlot": "DepthStencil",
                             "AttachmentRef": {
-                                "Pass": "DepthPrePass",
+                                "Pass": "ScreenSpaceDisplacementPass",
                                 "Attachment": "Depth"
                             }
                         },
                         {
                             "LocalSlot": "InputOutput",
                             "AttachmentRef": {
-                                "Pass": "OpaquePass",
+                                "Pass": "ScreenSpaceDisplacementPass",
                                 "Attachment": "Output"
                             }
                         }

@@ -91,6 +91,10 @@
         GetAlphaAndClip(params, geoData.uvs);
     }
 
+    #if MATERIALPIPELINE_SHADER_HAS_SSD_HEIGHT
+        #include <Atom/Feature/Common/Assets/Shaders/Materials/MaterialFunctions/ScreenSpaceDisplacementHeight.azsli>
+    #endif
+
 #else
     #include <Atom/Feature/Common/Assets/Shaders/Materials/DepthPass_VertexEval.azsli>
 #endif

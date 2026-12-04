@@ -1,0 +1,83 @@
+{
+    "name": "screenSpaceDisplacement",
+    "displayName": "Screen Space Displacement",
+    "description": "Writes this surface's height to the screen space displacement height buffer. A full screen pass then shifts the lit pixels by that height, decals can raise or cut into it, and contact shadows ground it. Silhouettes keep the mesh shape. Needs the r_ssdEnable console variable (on by default).",
+    "properties": [
+        {
+            "name": "enable",
+            "displayName": "Enable",
+            "description": "Write this surface's height to the screen space displacement height buffer. Also needed for decal heights to displace the surface.",
+            "type": "Bool",
+            "defaultValue": false
+        },
+        {
+            "name": "textureMap",
+            "displayName": "Height Map",
+            "description": "Height map; white is high. Without one the surface has a flat height of Offset, which decals can still raise or cut into.",
+            "type": "Image",
+            "connection": {
+                "type": "ShaderInput",
+                "name": "m_ssdHeightmap"
+            }
+        },
+        {
+            "name": "textureMapUv",
+            "displayName": "UV",
+            "description": "Height map UV set",
+            "type": "Enum",
+            "enumIsUv": true,
+            "defaultValue": "Tiled",
+            "connection": {
+                "type": "ShaderInput",
+                "name": "m_ssdUvIndex"
+            }
+        },
+        {
+            "name": "heightScale",
+            "displayName": "Height Scale",
+            "description": "Height in meters of a white height map texel, along the surface normal.",
+            "type": "Float",
+            "defaultValue": 0.05,
+            "softMin": 0.0,
+            "softMax": 0.3,
+            "connection": {
+                "type": "ShaderInput",
+                "name": "m_ssdHeightScale"
+            }
+        },
+        {
+            "name": "heightOffset",
+            "displayName": "Offset",
+            "description": "Height in meters added to the height map. Use minus half the scale to centre the relief on the mesh surface.",
+            "type": "Float",
+            "defaultValue": 0.0,
+            "softMin": -0.3,
+            "softMax": 0.3,
+            "connection": {
+                "type": "ShaderInput",
+                "name": "m_ssdHeightOffset"
+            }
+        },
+        {
+            "name": "smoothing",
+            "displayName": "Smoothing",
+            "description": "Blurs the height map before it is displaced (a mip bias: each step halves the detail). Fine grain in a height map makes screen space displacement look noisy and torn, while the normal map already shows that detail.",
+            "type": "Float",
+            "defaultValue": 1.5,
+            "min": 0.0,
+            "softMax": 4.0,
+            "connection": {
+                "type": "ShaderInput",
+                "name": "m_ssdHeightMipBias"
+            }
+        }
+    ],
+    "functors": [
+        {
+            "type": "Lua",
+            "args": {
+                "file": "Materials/Types/ScreenSpaceDisplacementState.lua"
+            }
+        }
+    ]
+}

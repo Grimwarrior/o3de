@@ -257,6 +257,22 @@
                 "Path": "Passes/DeferredFog.pass"
             },
             {
+                "Name": "ScreenSpaceDisplacementParentTemplate",
+                "Path": "Passes/ScreenSpaceDisplacementParent.pass"
+            },
+            {
+                "Name": "SsdHeightPassTemplate",
+                "Path": "Passes/SsdHeight.pass"
+            },
+            {
+                "Name": "SsdHeightFinalizeTemplate",
+                "Path": "Passes/SsdHeightFinalize.pass"
+            },
+            {
+                "Name": "SsdCompositeTemplate",
+                "Path": "Passes/SsdComposite.pass"
+            },
+            {
                 "Name": "SubsurfaceScatteringPassTemplate",
                 "Path": "Passes/SubsurfaceScattering.pass"
             },

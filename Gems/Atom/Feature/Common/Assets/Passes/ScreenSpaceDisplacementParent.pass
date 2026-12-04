@@ -1,0 +1,139 @@
+{
+    "Type": "JsonSerialization",
+    "Version": 1,
+    "ClassName": "PassAsset",
+    "ClassData": {
+        "PassTemplate": {
+            // Screen space displacement: surfaces and decals write a height buffer, then a full screen pass shifts the
+            // lit opaque image (and the depth) by that height and adds contact shadows. Runs between the opaque and
+            // transparent passes. Console variables: r_ssdEnable, r_ssdMaxHeight, r_ssdMaxSteps, r_ssdShadow*, r_ssdDebug.
+            "Name": "ScreenSpaceDisplacementParentTemplate",
+            "PassClass": "ScreenSpaceDisplacementParentPass",
+            "Slots": [
+                // Lit opaque image
+                {
+                    "Name": "ColorInput",
+                    "SlotType": "Input"
+                },
+                // The depth prepass's (multisampled) depth, which the height pass draws against
+                {
+                    "Name": "DepthMSAA",
+                    "SlotType": "InputOutput"
+                },
+                // Resolved depth: read for positions, then rewritten with the displaced depth
+                {
+                    "Name": "Depth",
+                    "SlotType": "InputOutput"
+                },
+                {
+                    "Name": "Output",
+                    "SlotType": "Output"
+                }
+            ],
+            "Connections": [
+                {
+                    "LocalSlot": "Output",
+                    "AttachmentRef": {
+                        "Pass": "CompositePass",
+                        "Attachment": "ColorOutput"
+                    }
+                }
+            ],
+            "FallbackConnections": [
+                {
+                    "Input": "ColorInput",
+                    "Output": "Output"
+                }
+            ],
+            "PassRequests": [
+                {
+                    "Name": "HeightPass",
+                    "TemplateName": "SsdHeightPassTemplate",
+                    "Connections": [
+                        {
+                            "LocalSlot": "DepthStencil",
+                            "AttachmentRef": {
+                                "Pass": "Parent",
+                                "Attachment": "DepthMSAA"
+                            }
+                        }
+                    ]
+                },
+                {
+                    "Name": "HeightResolvePass",
+                    "TemplateName": "MSAAResolveColorTemplate",
+                    "Connections": [
+                        {
+                            "LocalSlot": "Input",
+                            "AttachmentRef": {
+                                "Pass": "HeightPass",
+                                "Attachment": "HeightOutput"
+                            }
+                        }
+                    ]
+                },
+                {
+                    "Name": "FinalizePass",
+                    "TemplateName": "SsdHeightFinalizeTemplate",
+                    "Connections": [
+                        {
+                            "LocalSlot": "Height",
+                            "AttachmentRef": {
+                                "Pass": "HeightResolvePass",
+                                "Attachment": "Output"
+                            }
+                        },
+                        {
+                            "LocalSlot": "Depth",
+                            "AttachmentRef": {
+                                "Pass": "Parent",
+                                "Attachment": "Depth"
+                            }
+                        }
+                    ]
+                },
+                {
+                    "Name": "CompositePass",
+                    "TemplateName": "SsdCompositeTemplate",
+                    "Connections": [
+                        {
+                            "LocalSlot": "ColorInput",
+                            "AttachmentRef": {
+                                "Pass": "Parent",
+                                "Attachment": "ColorInput"
+                            }
+                        },
+                        {
+                            "LocalSlot": "Height",
+                            "AttachmentRef": {
+                                "Pass": "FinalizePass",
+                                "Attachment": "Height"
+                            }
+                        },
+                        {
+                            "LocalSlot": "DepthCopy",
+                            "AttachmentRef": {
+                                "Pass": "FinalizePass",
+                                "Attachment": "DepthCopy"
+                            }
+                        },
+                        {
+                            "LocalSlot": "TileMax",
+                            "AttachmentRef": {
+                                "Pass": "FinalizePass",
+                                "Attachment": "TileMax"
+                            }
+                        },
+                        {
+                            "LocalSlot": "DepthStencil",
+                            "AttachmentRef": {
+                                "Pass": "FinalizePass",
+                                "Attachment": "Depth"
+                            }
+                        }
+                    ]
+                }
+            ]
+        }
+    }
+}

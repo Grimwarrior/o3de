@@ -31,8 +31,13 @@ namespace AZ
         {
             DecalMapType_Diffuse,
             DecalMapType_Normal,
+            // Optional. Read by the screen space displacement passes, which bind it themselves (it is not in the view SRG).
+            DecalMapType_Height,
             DecalMapType_Num
         };
+
+        //! Map types the forward shaders read from the view SRG. Later map types are bound by the passes that use them.
+        static constexpr uint32_t DecalMapType_NumInViewSrg = DecalMapType_Height;
 
         //! Helper class used by DecalTextureArrayFeatureProcessor.
         //! Given a set of images (all with the same dimensions and format), it can pack them together into a single textureArray that can be sent to the GPU.
@@ -80,6 +85,9 @@ namespace AZ
             const Data::Instance<RPI::StreamingImage>& GetPackedTexture(const DecalMapType mapType) const;
 
             static bool IsValidDecalMaterial(RPI::MaterialAsset& materialAsset);
+
+            //! Optional maps may be absent from a decal material without a warning.
+            static bool IsOptionalMap(DecalMapType mapType);
 
         private:
 

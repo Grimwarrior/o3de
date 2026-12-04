@@ -60,6 +60,10 @@ namespace AZ
             void SetNormalMapOpacity(float opacity) override;
             float GetMaxDrawDistance() const override;
             void SetMaxDrawDistance(float maxDrawDistance) override;
+            float GetHeightScale() const override;
+            void SetHeightScale(float heightScale) override;
+            float GetHeightOffset() const override;
+            void SetHeightOffset(float heightOffset) override;
             uint8_t GetSortKey() const override;
             void SetSortKey(uint8_t sortKeys) override;
             void SetMaterialAssetId(Data::AssetId) override;
@@ -72,6 +76,7 @@ namespace AZ
             void OpacityChanged();
             void NormalMapOpacityChanged();
             void MaxDrawDistanceChanged();
+            void HeightChanged();
             void SortKeyChanged();
             void MaterialChanged();
             void HandleNonUniformScaleChange(const AZ::Vector3& nonUniformScale);

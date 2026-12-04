@@ -1,0 +1,101 @@
+{
+    "Type": "JsonSerialization",
+    "Version": 1,
+    "ClassName": "PassAsset",
+    "ClassData": {
+        "PassTemplate": {
+            // Adds decal heights to the resolved height buffer, copies the depth for the composite (which rewrites the
+            // depth buffer), and writes the largest |height| of each 8x8 tile so the composite can skip flat areas.
+            "Name": "SsdHeightFinalizeTemplate",
+            "PassClass": "SsdHeightFinalizePass",
+            "Slots": [
+                {
+                    "Name": "Height",
+                    "SlotType": "InputOutput",
+                    "ShaderInputName": "m_height",
+                    "ScopeAttachmentUsage": "Shader"
+                },
+                {
+                    "Name": "Depth",
+                    "SlotType": "Input",
+                    "ShaderInputName": "m_depth",
+                    "ScopeAttachmentUsage": "Shader",
+                    "ImageViewDesc": {
+                        "AspectFlags": [
+                            "Depth"
+                        ]
+                    }
+                },
+                {
+                    "Name": "DepthCopy",
+                    "SlotType": "Output",
+                    "ShaderInputName": "m_depthCopy",
+                    "ScopeAttachmentUsage": "Shader"
+                },
+                {
+                    "Name": "TileMax",
+                    "SlotType": "Output",
+                    "ShaderInputName": "m_tileMax",
+                    "ScopeAttachmentUsage": "Shader"
+                }
+            ],
+            "ImageAttachments": [
+                {
+                    "Name": "DepthCopyImage",
+                    "SizeSource": {
+                        "Source": {
+                            "Pass": "This",
+                            "Attachment": "Height"
+                        }
+                    },
+                    "ImageDescriptor": {
+                        "Format": "R32_FLOAT",
+                        "SharedQueueMask": "Graphics"
+                    }
+                },
+                {
+                    "Name": "TileMaxImage",
+                    "SizeSource": {
+                        "Source": {
+                            "Pass": "This",
+                            "Attachment": "Height"
+                        },
+                        "Multipliers": {
+                            "WidthMultiplier": 0.125,
+                            "HeightMultiplier": 0.125
+                        }
+                    },
+                    "ImageDescriptor": {
+                        "Format": "R16_FLOAT",
+                        "SharedQueueMask": "Graphics"
+                    }
+                }
+            ],
+            "Connections": [
+                {
+                    "LocalSlot": "DepthCopy",
+                    "AttachmentRef": {
+                        "Pass": "This",
+                        "Attachment": "DepthCopyImage"
+                    }
+                },
+                {
+                    "LocalSlot": "TileMax",
+                    "AttachmentRef": {
+                        "Pass": "This",
+                        "Attachment": "TileMaxImage"
+                    }
+                }
+            ],
+            "PassData": {
+                "$type": "ComputePassData",
+                "ShaderAsset": {
+                    "FilePath": "Shaders/ScreenSpaceDisplacement/SsdHeightFinalize.shader"
+                },
+                "FullscreenDispatch": true,
+                "FullscreenSizeSourceSlotName": "Height",
+                "BindViewSrg": true
+            }
+        }
+    }
+}

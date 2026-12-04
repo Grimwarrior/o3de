@@ -1,5 +1,9 @@
 #pragma once
 
+// Bits of Decal::m_heightFlags; must match DecalHeightFlags in DecalFeatureProcessorInterface.h
+#define DECAL_HEIGHT_FLAG_HAS_HEIGHT_MAP 1u
+#define DECAL_HEIGHT_FLAG_REPLACE 2u
+
 struct Decal
 {
     float3 m_position;
@@ -14,5 +18,9 @@ struct Decal
     float3 m_decalColor;
     float m_decalColorFactor;
     float m_maxDrawDistance;
+    // Screen space displacement height: offset + scale * heightMap, see DecalFeatureProcessorInterface.h
+    float m_heightScale;
+    float m_heightOffset;
+    uint m_heightFlags;
     [[pad_to(16)]]
 };

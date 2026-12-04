@@ -61,6 +61,18 @@ namespace AZ
             //! Sets the distance from the camera beyond which the decal stops rendering.
             virtual void SetMaxDrawDistance(float maxDrawDistance) = 0;
 
+            //! Gets the screen space displacement height scale (meters per unit of the decal's height map).
+            virtual float GetHeightScale() const = 0;
+
+            //! Sets the screen space displacement height scale (meters per unit of the decal's height map). Negative cuts in.
+            virtual void SetHeightScale(float heightScale) = 0;
+
+            //! Gets the screen space displacement height offset in meters.
+            virtual float GetHeightOffset() const = 0;
+
+            //! Sets the screen space displacement height offset in meters.
+            virtual void SetHeightOffset(float heightOffset) = 0;
+
             //! Gets the decal sort key. Decals with a larger sort key appear over top of smaller sort keys.
             virtual uint8_t GetSortKey() const = 0;
 

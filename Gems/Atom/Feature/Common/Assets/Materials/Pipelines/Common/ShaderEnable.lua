@@ -15,7 +15,7 @@
 -- of course provide its own script for enabling shaders, if needed.
 
 function GetMaterialPropertyDependencies()
-    return {"isTransparent", "isTintedTransparent", "castShadows", "hasPerPixelDepth", "hasPerPixelClip"}
+    return {"isTransparent", "isTintedTransparent", "castShadows", "hasPerPixelDepth", "hasPerPixelClip", "hasScreenSpaceDisplacement"}
 end
 
 -- Enables a shader with @shaderTag, if that shader exists.
@@ -100,6 +100,10 @@ function Process(context)
     end
 
     
+    -- Screen space displacement height, for opaque surfaces that enable it (see ScreenSpaceDisplacementState.lua).
+    local hasScreenSpaceDisplacement = TryGetBoolProperty(context, "hasScreenSpaceDisplacement", false)
+    TrySetShaderEnabled(context, "ssdHeight", hasScreenSpaceDisplacement and enableMainPass)
+
     if isTransparent and isTintedTransparent then
         Error("Material configuration conflict: isTransparent and isTintedTransparent are both true")
         TrySetShaderEnabled(context, "transparent", false)
