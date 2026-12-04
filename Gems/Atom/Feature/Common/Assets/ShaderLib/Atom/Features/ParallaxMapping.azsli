@@ -18,6 +18,9 @@ option enum class ParallaxQuality {Low, Medium, High, Ultra} o_parallax_quality;
 option bool o_parallax_feature_enabled;
 option bool o_parallax_highlightClipping;
 option bool o_parallax_shadow;
+//! Silhouette parallax occlusion mapping (SPOM): bend the parallax ray by the surface's curvature and discard pixels whose
+//! ray leaves the surface without hitting the relief, so the relief cuts into the outline of curved, low-poly meshes.
+option bool o_parallax_silhouette;
 
 // I tried to make this an enum class, but ran into some DXC bug when compiling to SPIRV.
 enum DepthResultCode
@@ -124,6 +127,7 @@ struct ParallaxOffset
 {
     float3 m_offsetTS;  //!< represents the intersection point relative to the geometry surface, in tangent space.
     bool m_isClipped;   //!< Indicates whether the result is being clipped by the geometry surface, mainly for debug rendering. Only set when o_parallax_highlightClipping is true.
+    bool m_isSilhouette; //!< SPOM: the ray left the curved surface without hitting the relief; the pixel is outside the outline.
 };
 
 // dirToCameraTS should be in tangent space and normalized
@@ -142,6 +146,7 @@ ParallaxOffset BasicParallaxMapping(const MaterialParameters params, Texture2D h
     result.m_offsetTS = float3(0,0,0);
     result.m_offsetTS.xy -= delta;
     result.m_isClipped = false;
+    result.m_isSilhouette = false;
     return result;
 }
 
@@ -158,10 +163,13 @@ ParallaxOffset BasicParallaxMapping(const MaterialParameters params, Texture2D h
 // @param dirToLightTS - normalized direction to a light source, in tangent space, for self-shadowing (if enabled via o_parallax_shadow).
 // @param numSteps - the number of steps to take when marching along the ray searching for intersection.
 // @param parallaxShadowAttenuation - returns a factor for attenuating a light source, for self-shadowing (if enabled via o_parallax_shadow).
-ParallaxOffset AdvancedParallaxMapping(const MaterialParameters params, Texture2D heightmap, sampler mapSampler, float depthFactor, float depthOffset, float2 uv, float3 dirToCameraTS, float3 dirToLightTS, int numSteps, inout float parallaxShadowAttenuation)
+// @param curvature - SPOM: how fast the surface curves away from its tangent plane along the ray, in depth units per squared
+//                    UV distance (the surface lies 0.5 * curvature * s^2 below the tangent plane at UV distance s). 0 disables.
+ParallaxOffset AdvancedParallaxMapping(const MaterialParameters params, Texture2D heightmap, sampler mapSampler, float depthFactor, float depthOffset, float2 uv, float3 dirToCameraTS, float3 dirToLightTS, int numSteps, inout float parallaxShadowAttenuation, float curvature)
 {
     ParallaxOffset result;
     result.m_isClipped = false;
+    result.m_isSilhouette = false;
 
     float dirToCameraZInverse = 1.0 / dirToCameraTS.z;
     float step =  float(1.0 / numSteps);
@@ -183,26 +191,46 @@ ParallaxOffset AdvancedParallaxMapping(const MaterialParameters params, Texture2
     
     float inverseDepthFactor = 1.0 / depthFactor;
 
+    // SPOM: normalized depth by which the curved surface lies below the tangent plane at a given offset. The relief follows
+    // the curved surface, so this is added to every height sample; a ray that rises above the curved surface's top (beyond
+    // a step of tolerance) has passed the outline.
+    const float curvatureScale = 0.5 * max(curvature, 0.0) * inverseDepthFactor;
+    #define PARALLAX_CURVATURE_DROP(offset) (curvatureScale * dot((offset).xy, (offset).xy))
+
     // This is the relative position at which we begin searching for intersection.
     // It is adjusted according to the depthOffset, raising or lowering the whole surface by depthOffset units.
     float3 parallaxOffset = -dirToCameraTS.xyz * dirToCameraZInverse * depthOffset;
     
     // Get an initial heightmap sample to start the intersection search, starting at our initial parallaxOffset position.
-    float currentSample = GetNormalizedDepth(params, heightmap, mapSampler, depthSearchStart, depthSearchEnd, inverseDepthFactor, uv + parallaxOffset.xy, ddx_uv, ddy_uv);
-    float prevSample;
+    float currentSample = GetNormalizedDepth(params, heightmap, mapSampler, depthSearchStart, depthSearchEnd, inverseDepthFactor, uv + parallaxOffset.xy, ddx_uv, ddy_uv)
+        + PARALLAX_CURVATURE_DROP(parallaxOffset);
+    float prevSample = currentSample;
     
     // Note that when depthOffset > 0, we could actually narrow the search so that instead of going through the entire [depthSearchStart,depthSearchEnd] range
     // of the heightmap, we could go through the range [0,depthSearchEnd]. This would give more accurate results and fewer artifacts
     // in case where the magnitude of depthOffset is significant. But for the sake of simplicity we currently search the whole range in all cases.
 
-    // Do a basic search for the intersect step
-    while(currentSample > currentStep)
+    // Do a basic search for the intersect step. Bounded: with curvature the samples are no longer capped at 1, and an
+    // unbounded pixel shader loop hangs the GPU.
+    for (int searchStep = 0; currentSample > currentStep && searchStep < 4 * numSteps; ++searchStep)
     {
         currentStep += step;
         parallaxOffset += delta;
                 
         prevSample = currentSample;
-        currentSample = GetNormalizedDepth(params, heightmap, mapSampler, depthSearchStart, depthSearchEnd, inverseDepthFactor, uv + parallaxOffset.xy, ddx_uv, ddy_uv);
+        currentSample = GetNormalizedDepth(params, heightmap, mapSampler, depthSearchStart, depthSearchEnd, inverseDepthFactor, uv + parallaxOffset.xy, ddx_uv, ddy_uv)
+            + PARALLAX_CURVATURE_DROP(parallaxOffset);
+
+        if (curvatureScale > 0.0 && currentStep < PARALLAX_CURVATURE_DROP(parallaxOffset) - step)
+        {
+            result.m_isSilhouette = true;
+            break;
+        }
+    }
+    if (curvatureScale > 0.0 && currentSample > currentStep)
+    {
+        // Ran out of steps without a hit: treat as leaving the surface.
+        result.m_isSilhouette = true;
     }
 
     // Depending on the algorithm, we refine the result of the above search
@@ -242,7 +270,8 @@ ParallaxOffset AdvancedParallaxMapping(const MaterialParameters params, Texture2
                     parallaxOffset += reliefDelta * depthSign;
                     currentStep += reliefStep * depthSign;
 
-                    currentSample = GetNormalizedDepth(params, heightmap, mapSampler, depthSearchStart, depthSearchEnd, inverseDepthFactor, uv + parallaxOffset.xy, ddx_uv, ddy_uv);
+                    currentSample = GetNormalizedDepth(params, heightmap, mapSampler, depthSearchStart, depthSearchEnd, inverseDepthFactor, uv + parallaxOffset.xy, ddx_uv, ddy_uv)
+                        + PARALLAX_CURVATURE_DROP(parallaxOffset);
                 }
             }
             break;
@@ -264,13 +293,14 @@ ParallaxOffset AdvancedParallaxMapping(const MaterialParameters params, Texture2
                 float adjustedStep = step * step;
 
                 // Uses another loop with the same step numbers, this times only covers the distance between previous point and the rough intersection point.
-                while(currentSample > currentStep)
+                for (int contactStep = 0; currentSample > currentStep && contactStep < 2 * numSteps; ++contactStep)
                 {
                     currentStep += adjustedStep;
                     parallaxOffset += adjustedDelta;
                     prevSample = currentSample;
 
-                    currentSample = GetNormalizedDepth(params, heightmap, mapSampler, depthSearchStart, depthSearchEnd, inverseDepthFactor, uv + parallaxOffset.xy, ddx_uv, ddy_uv);
+                    currentSample = GetNormalizedDepth(params, heightmap, mapSampler, depthSearchStart, depthSearchEnd, inverseDepthFactor, uv + parallaxOffset.xy, ddx_uv, ddy_uv)
+                        + PARALLAX_CURVATURE_DROP(parallaxOffset);
                 }
             }
             break;
@@ -340,12 +370,19 @@ ParallaxOffset AdvancedParallaxMapping(const MaterialParameters params, Texture2
         }
     }
     
+    #undef PARALLAX_CURVATURE_DROP
+
     result.m_offsetTS = parallaxOffset;
     return result;
 }
 
+ParallaxOffset AdvancedParallaxMapping(const MaterialParameters params, Texture2D heightmap, sampler mapSampler, float depthFactor, float depthOffset, float2 uv, float3 dirToCameraTS, float3 dirToLightTS, int numSteps, inout float parallaxShadowAttenuation)
+{
+    return AdvancedParallaxMapping(params, heightmap, mapSampler, depthFactor, depthOffset, uv, dirToCameraTS, dirToLightTS, numSteps, parallaxShadowAttenuation, 0.0);
+}
+
 // return offset in tangent space
-ParallaxOffset CalculateParallaxOffset(const MaterialParameters params, Texture2D heightmap, sampler mapSampler, float depthFactor, float depthOffset, float2 uv, float3 dirToCameraTS, float3 dirToLightTS, inout float parallaxShadowAttenuation)
+ParallaxOffset CalculateParallaxOffset(const MaterialParameters params, Texture2D heightmap, sampler mapSampler, float depthFactor, float depthOffset, float2 uv, float3 dirToCameraTS, float3 dirToLightTS, inout float parallaxShadowAttenuation, float curvature)
 {
     if(o_parallax_algorithm == ParallaxAlgorithm::Basic)
     {
@@ -357,16 +394,16 @@ ParallaxOffset CalculateParallaxOffset(const MaterialParameters params, Texture2
         switch(o_parallax_quality)
         {
             case ParallaxQuality::Low:
-                parallaxOffset = AdvancedParallaxMapping(params, heightmap, mapSampler, depthFactor, depthOffset, uv, dirToCameraTS, dirToLightTS, 16, parallaxShadowAttenuation);
+                parallaxOffset = AdvancedParallaxMapping(params, heightmap, mapSampler, depthFactor, depthOffset, uv, dirToCameraTS, dirToLightTS, 16, parallaxShadowAttenuation, curvature);
                 break;
             case ParallaxQuality::Medium:
-                parallaxOffset = AdvancedParallaxMapping(params, heightmap, mapSampler, depthFactor, depthOffset, uv, dirToCameraTS, dirToLightTS, 32, parallaxShadowAttenuation);
+                parallaxOffset = AdvancedParallaxMapping(params, heightmap, mapSampler, depthFactor, depthOffset, uv, dirToCameraTS, dirToLightTS, 32, parallaxShadowAttenuation, curvature);
                 break;
             case ParallaxQuality::High:
-                parallaxOffset = AdvancedParallaxMapping(params, heightmap, mapSampler, depthFactor, depthOffset, uv, dirToCameraTS, dirToLightTS, 64, parallaxShadowAttenuation);
+                parallaxOffset = AdvancedParallaxMapping(params, heightmap, mapSampler, depthFactor, depthOffset, uv, dirToCameraTS, dirToLightTS, 64, parallaxShadowAttenuation, curvature);
                 break;
             case ParallaxQuality::Ultra:
-                parallaxOffset = AdvancedParallaxMapping(params, heightmap, mapSampler, depthFactor, depthOffset, uv, dirToCameraTS, dirToLightTS, 128, parallaxShadowAttenuation);
+                parallaxOffset = AdvancedParallaxMapping(params, heightmap, mapSampler, depthFactor, depthOffset, uv, dirToCameraTS, dirToLightTS, 128, parallaxShadowAttenuation, curvature);
                 break;
         }
         return parallaxOffset;
@@ -406,7 +443,67 @@ ParallaxOffset GetParallaxOffset( const MaterialParameters params,
     float4 dirToCameraTransformed = mul(uv3DTransform, float4(dirToCameraTS, 0.0));
 
     float dummy = 1;
-    return CalculateParallaxOffset(params, heightmap, mapSampler, depthFactor, depthOffset, uv, normalize(dirToCameraTransformed.xyz), float3(0,0,0), dummy);
+    return CalculateParallaxOffset(params, heightmap, mapSampler, depthFactor, depthOffset, uv, normalize(dirToCameraTransformed.xyz), float3(0,0,0), dummy, 0.0);
+}
+
+// SPOM: curvature of the surface along UV direction @dirUV, as the depth (in the units of positionWS) by which the surface
+// falls below its tangent plane per squared UV distance, times 2. Measured from how the interpolated normal changes across
+// the pixel quad, so smooth-shaded low-poly meshes have curvature even though their triangles are flat. Concave is 0.
+float ParallaxSilhouetteCurvature(float2 uv, float3 positionWS, float3 normalWS, float2 dirUV)
+{
+#ifdef CS_SAMPLERS
+    return 0.0;
+#else
+    const float2 duvdx = ddx_fine(uv);
+    const float2 duvdy = ddy_fine(uv);
+    const float det = duvdx.x * duvdy.y - duvdx.y * duvdy.x;
+    if (abs(det) < 1e-12)
+    {
+        return 0.0;
+    }
+    // Screen-space step (a, b) that moves one UV unit along dirUV.
+    const float a = (dirUV.x * duvdy.y - dirUV.y * duvdy.x) / det;
+    const float b = (duvdx.x * dirUV.y - duvdx.y * dirUV.x) / det;
+    const float3 dP = a * ddx_fine(positionWS) + b * ddy_fine(positionWS);
+    const float3 dN = a * ddx_fine(normalWS) + b * ddy_fine(normalWS);
+    return max(dot(dN, dP), 0.0);
+#endif
+}
+
+//! Same as above, but with SPOM: when o_parallax_silhouette is set, the ray follows the surface curvature at @positionWS
+//! and the result reports m_isSilhouette for pixels outside the displaced outline.
+ParallaxOffset GetParallaxOffset( const MaterialParameters params,
+                                  Texture2D heightmap,
+                                  sampler mapSampler,
+                                  float depthFactor,
+                                  float depthOffset,
+                                  float2 uv,
+                                  float3 dirToCameraWS,
+                                  float3 tangentWS,
+                                  float3 bitangentWS,
+                                  float3 normalWS,
+                                  real3x3 uvMatrix,
+                                  float3 positionWS)
+{
+    float3 dirToCameraTS = normalize(WorldSpaceToTangent(dirToCameraWS, normalWS, tangentWS, bitangentWS));
+
+    float4x4 uv3DTransform;
+    uv3DTransform[0] = float4(uvMatrix[0].xy, 0, 0);
+    uv3DTransform[1] = float4(uvMatrix[1].xy, 0, 0);
+    uv3DTransform[2] = float4(0, 0, 1, 0);
+    uv3DTransform[3] = float4(0, 0, 0, 1);
+    const float3 dirToCameraTransformed = normalize(mul(uv3DTransform, float4(dirToCameraTS, 0.0)).xyz);
+
+    float curvature = 0.0;
+    const float marchLength = length(dirToCameraTransformed.xy);
+    if (o_parallax_silhouette && marchLength > 1e-4)
+    {
+        // The ray marches against the direction to the camera.
+        curvature = ParallaxSilhouetteCurvature(uv, positionWS, normalWS, -dirToCameraTransformed.xy / marchLength);
+    }
+
+    float dummy = 1;
+    return CalculateParallaxOffset(params, heightmap, mapSampler, depthFactor, depthOffset, uv, dirToCameraTransformed, float3(0,0,0), dummy, curvature);
 }
 
 struct PixelDepthOffset

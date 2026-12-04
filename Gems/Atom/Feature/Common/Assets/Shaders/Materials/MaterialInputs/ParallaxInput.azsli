@@ -55,7 +55,17 @@ void GetParallaxInput(const MaterialParameters params, Texture2D heightmap, samp
                                                           tangent,
                                                           bitangent,
                                                           normal,
-                                                          uvMatrix);
+                                                          uvMatrix,
+                                                          worldPosition);
+
+#ifndef CS_SAMPLERS
+        // SPOM: the relief does not reach this pixel; it lies outside the displaced outline. Discarding here applies to the
+        // forward, depth and shadow shaders alike, since they all run this (see ShouldHandleParallax).
+        if (tangentOffset.m_isSilhouette)
+        {
+            clip(-1.0);
+        }
+#endif
 
         uv += float2(tangentOffset.m_offsetTS.xy);
         isClipped = tangentOffset.m_isClipped;

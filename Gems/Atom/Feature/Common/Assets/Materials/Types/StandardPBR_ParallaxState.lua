@@ -10,7 +10,7 @@
 ----------------------------------------------------------------------------------------------------
 
 function GetMaterialPropertyDependencies()
-    return {"textureMap", "useTexture", "pdo"}
+    return {"textureMap", "useTexture", "pdo", "silhouette"}
 end
 
 function GetShaderOptionDependencies()
@@ -21,11 +21,13 @@ function Process(context)
     local textureMap = context:GetMaterialPropertyValue_Image("textureMap")
     local useTexture = context:GetMaterialPropertyValue_bool("useTexture")
     local pixelDepthOffsetEnabled = context:GetMaterialPropertyValue_bool("pdo")
+    local silhouetteEnabled = context:GetMaterialPropertyValue_bool("silhouette")
 
     local enable = textureMap ~= nil and useTexture 
     context:SetShaderOptionValue_bool("o_parallax_feature_enabled", enable)
     context:SetShaderOptionValue_bool("o_useHeightmap", enable)
-    context:SetInternalMaterialPropertyValue_bool("hasPerPixelDepth", enable and pixelDepthOffsetEnabled)
+    -- Pixel depth offset and SPOM's discarded outline both need the per-pixel depth and shadow shaders.
+    context:SetInternalMaterialPropertyValue_bool("hasPerPixelDepth", enable and (pixelDepthOffsetEnabled or silhouetteEnabled))
 end
 
 function ProcessEditor(context)
@@ -52,6 +54,7 @@ function ProcessEditor(context)
     context:SetMaterialPropertyVisibility("algorithm", visibility)
     context:SetMaterialPropertyVisibility("quality", visibility)
     context:SetMaterialPropertyVisibility("pdo", visibility)
+    context:SetMaterialPropertyVisibility("silhouette", visibility)
     context:SetMaterialPropertyVisibility("shadowFactor", visibility)
     context:SetMaterialPropertyVisibility("textureMapUv", visibility)
 

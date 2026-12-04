@@ -94,6 +94,17 @@
             }
         },
         {
+            "name": "silhouette",
+            "displayName": "Silhouette",
+            "description": "Silhouette parallax occlusion mapping: the relief follows the curvature of the mesh and cuts into its outline, so curved low-poly meshes get a bumpy silhouette. Carves inward only; set Offset to 0 so all of the relief is below the surface. Uses the per-pixel depth shaders, like Pixel Depth Offset.",
+            "type": "Bool",
+            "defaultValue": false,
+            "connection": {
+                "type": "ShaderOption",
+                "name": "o_parallax_silhouette"
+            }
+        },
+        {
             "name": "shadowFactor",
             "displayName": "Shadow Factor",
             "description": "Strength factor for self-shadowing on surfaces with pixel depth offset (PDO). Use lower values to reduce the appearance of shadow acne or other artifacts.",
