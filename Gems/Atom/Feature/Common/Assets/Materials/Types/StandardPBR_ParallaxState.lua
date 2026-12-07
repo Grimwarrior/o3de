@@ -58,6 +58,11 @@ function ProcessEditor(context)
     context:SetMaterialPropertyVisibility("shadowFactor", visibility)
     context:SetMaterialPropertyVisibility("textureMapUv", visibility)
 
+    context:SetMaterialPropertyVisibility("silhouetteCurveLimit", visibility)
+    if not context:GetMaterialPropertyValue_bool("silhouette") then
+        context:SetMaterialPropertyVisibility("silhouetteCurveLimit", MaterialPropertyVisibility_Hidden)
+    end
+
     local pdoEnabled = context:GetMaterialPropertyValue_bool("pdo")
     if(not pdoEnabled) then
         context:SetMaterialPropertyVisibility("shadowFactor", MaterialPropertyVisibility_Hidden)

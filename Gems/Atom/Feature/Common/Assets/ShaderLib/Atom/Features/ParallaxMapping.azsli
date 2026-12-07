@@ -150,6 +150,19 @@ ParallaxOffset BasicParallaxMapping(const MaterialParameters params, Texture2D h
     return result;
 }
 
+// SPOM: radians of turn for which the measured curvature is followed (see AdvancedParallaxMapping). Material types with a
+// "Silhouette Curve Limit" property define this before including this file to read it from their parameters.
+#ifndef PARALLAX_SILHOUETTE_MAX_TURN
+#define PARALLAX_SILHOUETTE_MAX_TURN(params) 0.2
+#endif
+
+// SPOM: normalized depth of the curved surface below the tangent plane at UV distance @u: 0.5 * curvature * u^2 (as
+// @curvatureScale * u^2) up to @turnUV, then a plane continuing with the slope it has there.
+float ParallaxCurvatureDrop(float curvatureScale, float turnUV, float u)
+{
+    return curvatureScale * (u <= turnUV ? u * u : turnUV * (2.0 * u - turnUV));
+}
+
 // Performs ray intersection against a surface with a heightmap.
 // Adapted from CryEngine shader shadelib.cfi and POM function in https://github.com/a-riccardi/shader-toy
 // check https://github.com/UPBGE/blender/issues/1009 for more details.
@@ -174,6 +187,7 @@ ParallaxOffset AdvancedParallaxMapping(const MaterialParameters params, Texture2
     float dirToCameraZInverse = 1.0 / dirToCameraTS.z;
     float step =  float(1.0 / numSteps);
     float currentStep = 0.0;
+    int searchSteps = 4 * numSteps;
 
     // the amount to shift per step, shift in the inverse direction of dirToCameraTS
     float3 delta = -dirToCameraTS.xyz * depthFactor * dirToCameraZInverse * step;
@@ -191,15 +205,84 @@ ParallaxOffset AdvancedParallaxMapping(const MaterialParameters params, Texture2
     
     float inverseDepthFactor = 1.0 / depthFactor;
 
-    // SPOM: normalized depth by which the curved surface lies below the tangent plane at a given offset. The relief follows
-    // the curved surface, so this is added to every height sample; a ray that rises above the curved surface's top (beyond
-    // a step of tolerance) has passed the outline.
-    const float curvatureScale = 0.5 * max(curvature, 0.0) * inverseDepthFactor;
-    #define PARALLAX_CURVATURE_DROP(offset) (curvatureScale * dot((offset).xy, (offset).xy))
+    // SPOM: normalized depth by which the curved surface lies below the tangent plane at a given UV offset. The relief
+    // follows the curved surface, so this is added to every height sample. The curvature is measured over one pixel quad
+    // and extrapolated, which is only trusted for PARALLAX_SILHOUETTE_MAX_TURN(params) radians of turn: past UV distance
+    // curvatureTurnUV the surface continues as a plane with that tilt. Without the cap a bevel's tight curve was carried on
+    // around past its end, over the flat face beyond it, and rays seemed to leave the surface there (dropped pixels). A
+    // sphere's outline only needs twice its grazing angle of turn (the drop catches a ray at 2 x its angle to the surface).
+    float curvatureScale = 0.5 * max(curvature, 0.0) * inverseDepthFactor;
+
+    // Along the ray the UV offset is rayUV * (t + t0), t being the ray's normalized depth below the search start (the depth
+    // offset's start point lies on the same line), so the drop is a function of tau = t + t0 alone.
+    const float2 rayUV = -dirToCameraTS.xy * depthFactor * dirToCameraZInverse;
+    const float rayUVLength = length(rayUV);
+    // Flat surfaces still measure a tiny curvature (interpolation noise in the normal's derivatives). When the drop over
+    // the ray's whole reach through the relief is under a thousandth of the relief depth it cannot matter: use plain
+    // parallax, so flat faces never take the silhouette path or its re-spaced steps.
+    if (curvatureScale * rayUVLength * rayUVLength < 1e-3)
+    {
+        curvatureScale = 0.0;
+    }
+    const float curvatureTurnUV = curvatureScale > 0.0 ? PARALLAX_SILHOUETTE_MAX_TURN(params) / max(curvature, 1e-6) : 0.0;
+    #define PARALLAX_CURVATURE_DROP(offset) ParallaxCurvatureDrop(curvatureScale, curvatureTurnUV, length((offset).xy))
 
     // This is the relative position at which we begin searching for intersection.
     // It is adjusted according to the depthOffset, raising or lowering the whole surface by depthOffset units.
     float3 parallaxOffset = -dirToCameraTS.xyz * dirToCameraZInverse * depthOffset;
+
+    // SPOM: march only the stretch of the ray inside the curved shell, between the curved surface (normalized depth
+    // drop) and the bottom of the relief (drop + 1). The shell's ends are solved for exactly instead of being found one
+    // fixed step at a time: neighbouring pixels then agree on which rays leave the shell (fixed steps gave a jagged, noisy
+    // outline), and rays at grazing angles get their steps spread over the part of the shell they actually cross.
+    bool canLeaveShell = false;
+    if (curvatureScale > 0.0)
+    {
+        // drop(tau) = c w^2 tau^2 up to tauTurn, then linear with slope 2 c U w. g_k(tau) = drop(tau) + k + t0 - tau is
+        // convex; the ray is below the curved surface where g_0 <= 0 and has reached the relief's bottom where g_1 <= 0.
+        // The ray reaches the bottom first if g_1 has a root; otherwise it comes back out through the curved surface where
+        // g_0 turns positive again. Each is looked for on the curved part (tau <= tauTurn) and then on the plane beyond.
+        const float w = rayUVLength;
+        const float t0 = depthOffset * inverseDepthFactor;
+        const float a = curvatureScale * w * w;
+        const float tauTurn = curvatureTurnUV / w;
+        const float lineSlope = 2.0 * curvatureScale * curvatureTurnUV * w - 1.0; // dg/dtau past tauTurn
+        const float gTurn0 = a * tauTurn * tauTurn + t0 - tauTurn;                // g_0(tauTurn)
+        float tauEnd = t0 + 8.0;
+
+        // Roots of a tau^2 - tau + (t0 + k): the smaller one in the cancellation-free form 2C / (1 + sqrt(1 - 4aC)), which
+        // stays exact as a goes to 0 (the textbook form loses all precision there and made flat faces flicker).
+        const float bottomDisc = 1.0 - 4.0 * a * (t0 + 1.0);
+        const float bottomRoot = bottomDisc >= 0.0 ? 2.0 * (t0 + 1.0) / (1.0 + sqrt(bottomDisc)) : 3.0e38;
+        const float topDisc = max(1.0 - 4.0 * a * t0, 0.0);
+        const float topRoot = (1.0 + sqrt(topDisc)) / (2.0 * a);
+
+        if (bottomRoot <= tauTurn)
+        {
+            tauEnd = bottomRoot;                                  // bottom, on the curved part
+        }
+        else if (gTurn0 + 1.0 > 0.0 && lineSlope < 0.0)
+        {
+            tauEnd = tauTurn - (gTurn0 + 1.0) / lineSlope;        // bottom, on the plane beyond the turn
+        }
+        else if (topRoot <= tauTurn)
+        {
+            tauEnd = topRoot;                                     // out through the curved part
+            canLeaveShell = true;
+        }
+        else if (gTurn0 < 0.0 && lineSlope > 0.0)
+        {
+            tauEnd = tauTurn - gTurn0 / lineSlope;                // out through the plane beyond the turn
+            canLeaveShell = true;
+        }
+        float shellEnd = tauEnd - t0;
+        shellEnd = clamp(shellEnd, 1e-3, 8.0);
+
+        // More steps when the ray is long in UV (grazing), up to 4x.
+        searchSteps = int(clamp(ceil(float(numSteps) * (1.0 + 3.0 * (1.0 - saturate(dirToCameraTS.z)))), float(numSteps), float(4 * numSteps)));
+        step = shellEnd / float(searchSteps);
+        delta = -dirToCameraTS.xyz * depthFactor * dirToCameraZInverse * step;
+    }
     
     // Get an initial heightmap sample to start the intersection search, starting at our initial parallaxOffset position.
     float currentSample = GetNormalizedDepth(params, heightmap, mapSampler, depthSearchStart, depthSearchEnd, inverseDepthFactor, uv + parallaxOffset.xy, ddx_uv, ddy_uv)
@@ -212,7 +295,7 @@ ParallaxOffset AdvancedParallaxMapping(const MaterialParameters params, Texture2
 
     // Do a basic search for the intersect step. Bounded: with curvature the samples are no longer capped at 1, and an
     // unbounded pixel shader loop hangs the GPU.
-    for (int searchStep = 0; currentSample > currentStep && searchStep < 4 * numSteps; ++searchStep)
+    for (int searchStep = 0; currentSample > currentStep && searchStep < searchSteps; ++searchStep)
     {
         currentStep += step;
         parallaxOffset += delta;
@@ -220,16 +303,10 @@ ParallaxOffset AdvancedParallaxMapping(const MaterialParameters params, Texture2
         prevSample = currentSample;
         currentSample = GetNormalizedDepth(params, heightmap, mapSampler, depthSearchStart, depthSearchEnd, inverseDepthFactor, uv + parallaxOffset.xy, ddx_uv, ddy_uv)
             + PARALLAX_CURVATURE_DROP(parallaxOffset);
-
-        if (curvatureScale > 0.0 && currentStep < PARALLAX_CURVATURE_DROP(parallaxOffset) - step)
-        {
-            result.m_isSilhouette = true;
-            break;
-        }
     }
-    if (curvatureScale > 0.0 && currentSample > currentStep)
+    if (canLeaveShell && currentSample > currentStep)
     {
-        // Ran out of steps without a hit: treat as leaving the surface.
+        // Crossed the whole shell without hitting the relief: the ray left through the curved surface, outside the outline.
         result.m_isSilhouette = true;
     }
 
@@ -466,7 +543,9 @@ float ParallaxSilhouetteCurvature(float2 uv, float3 positionWS, float3 normalWS,
     const float b = (duvdx.x * dirUV.y - duvdx.y * dirUV.x) / det;
     const float3 dP = a * ddx_fine(positionWS) + b * ddy_fine(positionWS);
     const float3 dN = a * ddx_fine(normalWS) + b * ddy_fine(normalWS);
-    return max(dot(dN, dP), 0.0);
+    // dot(dN, dP) = k * L^2 for curvature k (1 / radius) and L world units per UV unit. The parallax ray treats the depth
+    // factor as UV units (its world depth is depthFactor * L), so the drop in those units is 0.5 * k * L * s^2: one L less.
+    return max(dot(dN, dP), 0.0) / max(length(dP), 1e-6);
 #endif
 }
 
@@ -500,6 +579,10 @@ ParallaxOffset GetParallaxOffset( const MaterialParameters params,
     {
         // The ray marches against the direction to the camera.
         curvature = ParallaxSilhouetteCurvature(uv, positionWS, normalWS, -dirToCameraTransformed.xy / marchLength);
+        // Only surfaces turning away from the camera can be on the outline. Facing the camera, the curvature measured over
+        // the pixel quad is extrapolated far past its own pixels - across a bevel onto the flat face beyond it, where the
+        // ray seemed to leave the surface and pixels were dropped - so it fades out there and plain parallax is used.
+        curvature *= 1.0 - smoothstep(0.3, 0.6, abs(dirToCameraTS.z));
     }
 
     float dummy = 1;

@@ -8,6 +8,9 @@
 
 #pragma once
 
+// SPOM: the material's "Silhouette Curve Limit" (degrees), see ParallaxMapping.azsli.
+#define PARALLAX_SILHOUETTE_MAX_TURN(params) radians((params).m_parallax_silhouetteCurveLimit)
+
 #include <Atom/Feature/Common/Assets/Shaders/Materials/EnhancedPBR/EnhancedPBR_MaterialInputs.azsli>
 
 #if MATERIALPIPELINE_SHADER_HAS_PIXEL_STAGE

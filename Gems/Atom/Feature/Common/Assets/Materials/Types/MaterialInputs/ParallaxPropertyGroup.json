@@ -105,6 +105,20 @@
             }
         },
         {
+            "name": "silhouetteCurveLimit",
+            "displayName": "Silhouette Curve Limit",
+            "description": "Silhouette only: how far, in degrees of turn, the curvature measured at a pixel is followed along the ray before the surface is assumed to go on flat. Rounded meshes (spheres, cylinders) can use 20-30 for a clearly carved outline. Meshes with bevels between flat faces need about 12 or less, or the bevel's curve is carried on over the flat face and rays at grazing angles seem to leave it there (missing lines of pixels). The outline is only carved where the view meets the surface at less than this angle.",
+            "type": "Float",
+            "defaultValue": 12.0,
+            "min": 0.0,
+            "max": 90.0,
+            "softMax": 30.0,
+            "connection": {
+                "type": "ShaderInput",
+                "name": "m_parallax_silhouetteCurveLimit"
+            }
+        },
+        {
             "name": "shadowFactor",
             "displayName": "Shadow Factor",
             "description": "Strength factor for self-shadowing on surfaces with pixel depth offset (PDO). Use lower values to reduce the appearance of shadow acne or other artifacts.",
