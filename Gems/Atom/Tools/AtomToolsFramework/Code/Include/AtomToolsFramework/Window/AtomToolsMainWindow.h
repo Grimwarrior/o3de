@@ -82,6 +82,9 @@ namespace AtomToolsFramework
 
         const AZ::Crc32 m_toolId = {};
 
+        //! True when this window is docked inside an Editor view pane instead of being a tool application's top level window.
+        const bool m_isEditorPane = {};
+
         QPointer<AzQtComponents::FancyDocking> m_advancedDockManager = {};
         AzQtComponents::WindowDecorationWrapper* m_mainWindowWrapper = {};
 

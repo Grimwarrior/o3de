@@ -10,6 +10,7 @@
 #include <AtomToolsFramework/PerformanceMonitor/PerformanceMonitorRequestBus.h>
 #include <AtomToolsFramework/Util/Util.h>
 #include <AtomToolsFramework/Window/AtomToolsMainWindow.h>
+#include <AzCore/Component/ComponentApplicationBus.h>
 #include <AzCore/Name/Name.h>
 #include <AzCore/Utils/Utils.h>
 #include <AzCore/std/containers/map.h>
@@ -30,11 +31,28 @@
 
 namespace AtomToolsFramework
 {
+    namespace
+    {
+        bool IsHostedInEditor()
+        {
+            AZ::ApplicationTypeQuery appType;
+            AZ::ComponentApplicationBus::Broadcast(&AZ::ComponentApplicationRequests::QueryApplicationType, appType);
+            return appType.IsEditor();
+        }
+
+        // The Editor pane keeps its layout apart from the standalone tool's, in the same settings file.
+        AZStd::string GetEditorPaneLayoutSettingsKey(const QString& objectName)
+        {
+            return AZStd::string::format(
+                "/O3DE/AtomToolsFramework/MainWindow/EditorPaneState/%s", objectName.toUtf8().constData());
+        }
+    } // namespace
+
     AtomToolsMainWindow::AtomToolsMainWindow(const AZ::Crc32& toolId, const QString& objectName, QWidget* parent)
         : Base(parent)
         , m_toolId(toolId)
+        , m_isEditorPane(IsHostedInEditor())
         , m_advancedDockManager(new AzQtComponents::FancyDocking(this, objectName.toUtf8().constData()))
-        , m_mainWindowWrapper(new AzQtComponents::WindowDecorationWrapper(AzQtComponents::WindowDecorationWrapper::OptionAutoTitleBarButtons))
     {
         setObjectName(objectName);
 
@@ -69,10 +87,16 @@ namespace AtomToolsFramework
 
         resize(1280, 1024);
 
-        // Manage saving window geometry, restoring state window is shown for the first time
-        m_mainWindowWrapper->setGuest(this);
-        m_mainWindowWrapper->enableSaveRestoreGeometry(
-            QApplication::organizationName(), QApplication::applicationName(), "mainWindowGeometry");
+        // Manage saving window geometry, restoring state window is shown for the first time.
+        // An Editor pane is framed and positioned by the Editor, so it gets no window decoration of its own.
+        if (!m_isEditorPane)
+        {
+            m_mainWindowWrapper =
+                new AzQtComponents::WindowDecorationWrapper(AzQtComponents::WindowDecorationWrapper::OptionAutoTitleBarButtons);
+            m_mainWindowWrapper->setGuest(this);
+            m_mainWindowWrapper->enableSaveRestoreGeometry(
+                QApplication::organizationName(), QApplication::applicationName(), "mainWindowGeometry");
+        }
 
         AtomToolsMainWindowRequestBus::Handler::BusConnect(m_toolId);
         AtomToolsMainMenuRequestBus::Handler::BusConnect(m_toolId);
@@ -88,6 +112,12 @@ namespace AtomToolsFramework
 
     void AtomToolsMainWindow::ActivateWindow()
     {
+        // Showing a pane before the Editor has docked it would flash it as a separate window.
+        if (m_isEditorPane && !parentWidget())
+        {
+            return;
+        }
+
         show();
         raise();
         activateWindow();
@@ -246,11 +276,15 @@ namespace AtomToolsFramework
         m_menuHelp->setObjectName("menuHelp");
 
         BuildScriptsMenu();
-        m_menuFile->addSeparator();
+        // An Editor pane is closed with its dock widget; closing only its contents would leave an empty pane behind.
+        if (!m_isEditorPane)
+        {
+            m_menuFile->addSeparator();
 
-        m_menuFile->addAction(tr("E&xit"), QKeySequence::Quit, [this]() {
-            close();
-        });
+            m_menuFile->addAction(tr("E&xit"), QKeySequence::Quit, [this]() {
+                close();
+            });
+        }
 
         BuildDockingMenu();
         m_menuTools->addSeparator();
@@ -401,7 +435,10 @@ namespace AtomToolsFramework
         {
             m_shownBefore = true;
             m_defaultWindowState = m_advancedDockManager->saveState();
-            m_mainWindowWrapper->showFromSettings();
+            if (m_mainWindowWrapper)
+            {
+                m_mainWindowWrapper->showFromSettings();
+            }
             RestoreSavedLayout();
         }
 
@@ -413,7 +450,18 @@ namespace AtomToolsFramework
         if (closeEvent->isAccepted())
         {
             const QByteArray windowState = m_advancedDockManager->saveState();
-            SetSettingsObject("/O3DE/AtomToolsFramework/MainWindow/WindowState", AZStd::string(windowState.begin(), windowState.end()));
+            if (m_isEditorPane)
+            {
+                // Base64 keeps the settings file valid UTF-8.
+                SetSettingsObject(
+                    GetEditorPaneLayoutSettingsKey(objectName()),
+                    AZStd::string(windowState.toBase64().constData()));
+            }
+            else
+            {
+                SetSettingsObject(
+                    "/O3DE/AtomToolsFramework/MainWindow/WindowState", AZStd::string(windowState.begin(), windowState.end()));
+            }
         }
 
         Base::closeEvent(closeEvent);
@@ -566,7 +614,18 @@ namespace AtomToolsFramework
     void AtomToolsMainWindow::RestoreSavedLayout()
     {
         // Attempt to restore the layout that was saved the last time the application was closed.
-        const AZStd::string windowState = GetSettingsObject("/O3DE/AtomToolsFramework/MainWindow/WindowState", AZStd::string());
+        AZStd::string windowState;
+        if (m_isEditorPane)
+        {
+            const AZStd::string encodedState = GetSettingsObject(GetEditorPaneLayoutSettingsKey(objectName()), AZStd::string());
+            const QByteArray decodedState = QByteArray::fromBase64(encodedState.c_str());
+            windowState.assign(decodedState.constData(), decodedState.size());
+        }
+        else
+        {
+            windowState = GetSettingsObject("/O3DE/AtomToolsFramework/MainWindow/WindowState", AZStd::string());
+        }
+
         if (!windowState.empty())
         {
             m_advancedDockManager->restoreState(QByteArray(windowState.data(), aznumeric_cast<int>(windowState.size())));
@@ -610,6 +669,12 @@ namespace AtomToolsFramework
 
     void AtomToolsMainWindow::UpdateWindowTitle()
     {
+        // The Editor titles its own view panes.
+        if (m_isEditorPane)
+        {
+            return;
+        }
+
         if (AZ::RHI::Factory::IsReady())
         {
             const AZ::Name apiName = AZ::RHI::Factory::Get().GetName();

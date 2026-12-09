@@ -78,3 +78,57 @@ else()
     message(FATAL_ERROR "Cannot set LY_CMAKE_TARGET define to MaterialEditor as the target doesn't exist anymore."
         " Perhaps it has been renamed")
 endif()
+
+# Editor-hosted Material Editor pane, next to the standalone application: a STATIC target plus the GEM_MODULE the Editor loads.
+
+ly_add_target(
+    NAME MaterialEditor.Editor.Static STATIC
+    NAMESPACE Gem
+    AUTOMOC
+    AUTORCC
+    FILES_CMAKE
+        materialeditor_editor_files.cmake
+    INCLUDE_DIRECTORIES
+        PRIVATE
+            .
+            Source
+        PUBLIC
+            Include
+    BUILD_DEPENDENCIES
+        PRIVATE
+            AZ::AzToolsFramework
+            # Provides LyViewPaneNames.h (LyViewPane::CategoryTools).
+            Legacy::Editor.Headers
+        PUBLIC
+            Gem::CommonFeaturesAtom.Static
+            Gem::AtomToolsFramework.Static
+)
+
+ly_add_target(
+    NAME MaterialEditor.Editor GEM_MODULE
+    NAMESPACE Gem
+    AUTOMOC
+    FILES_CMAKE
+        materialeditor_editor_shared_files.cmake
+    INCLUDE_DIRECTORIES
+        PRIVATE
+            .
+            Source
+    BUILD_DEPENDENCIES
+        PRIVATE
+            Gem::MaterialEditor.Editor.Static
+    RUNTIME_DEPENDENCIES
+        Gem::AtomToolsFramework.Editor
+)
+
+# Inject the gem name into the module source file so AZ_DECLARE_MODULE_CLASS resolves to Gem_MaterialEditor.
+ly_add_source_properties(
+    SOURCES
+        Source/Editor/MaterialEditorEditorModule.cpp
+    PROPERTY COMPILE_DEFINITIONS
+        VALUES
+            O3DE_GEM_NAME=${gem_name}
+            O3DE_GEM_VERSION=${gem_version})
+
+# The Editor loads the Tools variant. The standalone tools load it too, where the module registers nothing.
+ly_create_alias(NAME MaterialEditor.Tools NAMESPACE Gem TARGETS Gem::MaterialEditor.Editor)
