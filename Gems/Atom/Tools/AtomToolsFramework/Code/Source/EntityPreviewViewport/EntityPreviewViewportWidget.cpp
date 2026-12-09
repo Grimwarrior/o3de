@@ -127,6 +127,10 @@ namespace AtomToolsFramework
             }
         }
 
-        m_viewportScene->GetPipeline()->AddToRenderTickOnce();
+        // A closed or tabbed away Editor pane keeps its widgets, so don't spend a frame rendering what nobody can see.
+        if (isVisible())
+        {
+            m_viewportScene->GetPipeline()->AddToRenderTickOnce();
+        }
     }
 } // namespace AtomToolsFramework

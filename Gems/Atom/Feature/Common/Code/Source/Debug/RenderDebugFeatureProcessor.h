@@ -42,6 +42,8 @@ namespace AZ::Render
         static constexpr const char* FeatureProcessorName = "RenderDebugFeatureProcessor";
         RenderDebugFeatureProcessor(const RenderDebugFeatureProcessor&) = delete;
 
+        void SetDebugShaderOption(bool enabled);
+
         AZStd::unique_ptr<RenderDebugSettings> m_settings = nullptr;
 
         // Scene and View SRG
@@ -73,6 +75,8 @@ namespace AZ::Render
         Name m_shaderDebugEnableOptionName = Name("o_shader_debugging_enabled");
 
         u32 m_debugComponentCount = 0;
+        //! True while this scene is the one that switched the shared debugging shader option on.
+        bool m_isDebugShaderOptionOn = false;
     };
 
 }

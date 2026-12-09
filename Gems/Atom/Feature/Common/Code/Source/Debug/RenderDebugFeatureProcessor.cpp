@@ -53,8 +53,19 @@ namespace AZ::Render
 
     void RenderDebugFeatureProcessor::Deactivate()
     {
+        if (m_isDebugShaderOptionOn)
+        {
+            SetDebugShaderOption(false);
+        }
+
         m_sceneSrg = nullptr;
         m_settings = nullptr;
+    }
+
+    void RenderDebugFeatureProcessor::SetDebugShaderOption(bool enabled)
+    {
+        RPI::ShaderSystemInterface::Get()->SetGlobalShaderOption(m_shaderDebugEnableOptionName, AZ::RPI::ShaderOptionValue{ enabled });
+        m_isDebugShaderOptionOn = enabled;
     }
 
     void RenderDebugFeatureProcessor::Simulate(const RPI::FeatureProcessor::SimulatePacket& packet)
@@ -76,7 +87,13 @@ namespace AZ::Render
         // Disable debugging if no render debug level component is active
         bool debugEnabled = (m_debugComponentCount > 0) && m_settings->GetEnabled();
 
-        RPI::ShaderSystemInterface::Get()->SetGlobalShaderOption(m_shaderDebugEnableOptionName, AZ::RPI::ShaderOptionValue{ debugEnabled });
+        // The shader option is shared by every scene, so only a scene that is debugging, or has just stopped, may write it.
+        // Otherwise a second scene, like a preview viewport next to the level, switches it back each frame and every change
+        // rebuilds all draw packets.
+        if (debugEnabled || m_isDebugShaderOptionOn)
+        {
+            SetDebugShaderOption(debugEnabled);
+        }
 
         if (m_sceneSrg)
         {
