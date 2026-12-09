@@ -220,6 +220,13 @@ namespace MaterialCanvas
         Base::closeEvent(event);
 
         AtomToolsFramework::SetSettingsObject(SharedWindowStateKey, windowStateBeforeClose);
+
+        // Quitting kills the process before ReleaseSystems or Deactivate can save, so write the settings here too.
+        if (auto systemComponent = MaterialCanvasEditorSystemComponent::GetInstance())
+        {
+            AtomToolsFramework::SetSettingsObject("/O3DE/Atom/GraphView/ViewSettings", m_graphViewSettingsPtr);
+            systemComponent->SaveSettings();
+        }
     }
 
     void MaterialCanvasPaneWindow::SaveCurrentDocument()

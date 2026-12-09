@@ -45,6 +45,8 @@ namespace MaterialCanvas
     MaterialCanvasEditorSystemComponent* MaterialCanvasEditorSystemComponent::s_instance = nullptr;
 
     static constexpr const char* MaterialCanvasPaneName = "Material Canvas (Pane)";
+    static constexpr const char* RenameViewportContextKey =
+        "/O3DE/AtomToolsFramework/EntityPreviewViewport/RenameToDefaultViewportContext";
     static constexpr AZStd::string_view MaterialCanvasActionContextIdentifier = "o3de.context.editor.materialcanvas";
     static constexpr AZStd::string_view MaterialCanvasSaveActionIdentifier = "o3de.action.materialcanvas.save";
     static constexpr AZStd::string_view MaterialCanvasAddRerouteActionIdentifier = "o3de.action.materialcanvas.addReroute";
@@ -170,10 +172,14 @@ namespace MaterialCanvas
 
         ReleaseSystems();
 
-        // Same order as MaterialCanvasApplication::Destroy: apply the toggles, then save the registry.
-        ApplyShaderBuildSettings();
-        ApplyPreviewMaterialPipelineSettings();
-        SaveSettings();
+        // Standalone Atom tools and Editor sessions that never opened the pane must leave the project's files alone.
+        if (m_systemsWereInitialized)
+        {
+            // Same order as MaterialCanvasApplication::Destroy: apply the toggles, then save the registry.
+            ApplyShaderBuildSettings();
+            ApplyPreviewMaterialPipelineSettings();
+            SaveSettings();
+        }
 
         s_instance = nullptr;
     }
@@ -188,12 +194,20 @@ namespace MaterialCanvas
             "/O3DE/AtomToolsFramework", "/O3DE/Atom/Tools", "/O3DE/Atom/GraphView", "/O3DE/Atom/MaterialCanvas"
         };
 
-        if (auto registry = AZ::SettingsRegistry::Get())
+        auto registry = AZ::SettingsRegistry::Get();
+        if (!registry)
         {
-            registry->Remove("/O3DE/Atom/MaterialCanvas/PaneWindowState");
+            return;
         }
 
+        registry->Remove("/O3DE/Atom/MaterialCanvas/PaneWindowState");
+
+        // This override is only for the pane; saved, it would change how the standalone tool names its viewport.
+        registry->Remove(RenameViewportContextKey);
+
         AtomToolsFramework::SaveSettingsToFile(settingsFilePath, filters);
+
+        registry->Set(RenameViewportContextKey, false);
     }
 
     void MaterialCanvasEditorSystemComponent::ApplyShaderBuildSettings()
@@ -259,10 +273,10 @@ namespace MaterialCanvas
         }
 
         // The Editor's level viewport owns the default viewport context, so opt out of renaming before a pane viewport exists.
-        AtomToolsFramework::SetSettingsValue<bool>(
-            "/O3DE/AtomToolsFramework/EntityPreviewViewport/RenameToDefaultViewportContext", false);
+        AtomToolsFramework::SetSettingsValue<bool>(RenameViewportContextKey, false);
 
         LoadSettings();
+        m_systemsWereInitialized = true;
 
         InitDynamicNodeManager();
         InitDynamicNodeEditData();
@@ -313,6 +327,9 @@ namespace MaterialCanvas
         m_assetStatusReporterSystem.reset();
 
         m_dynamicNodeManager.reset();
+
+        // The Editor exits without deactivating components, so closing the pane is when its settings get written.
+        SaveSettings();
     }
 
     void MaterialCanvasEditorSystemComponent::NotifyRegisterViews()

@@ -52,7 +52,7 @@ namespace MaterialCanvas
         //! Also brings the tool systems up on first use; the pane requests these in its initializer list, the earliest hook.
         AtomToolsFramework::GraphViewSettingsPtr GetGraphViewSettings();
 
-        //! Persists the current Material Canvas registry subtree while the Editor is still running.
+        //! Persists the current Material Canvas registry subtree, leaving out the pane-only overrides.
         void SaveSettings();
 
     private:
@@ -80,7 +80,7 @@ namespace MaterialCanvas
         void ApplyShaderBuildSettings();
         void ApplyPreviewMaterialPipelineSettings();
 
-        //! Tears the tool systems down (idempotent) when the pane closes and on Deactivate, stopping compiles and background threads.
+        //! Tears the tool systems down (idempotent) and saves settings when the pane closes; stops compiles and background threads.
         void ReleaseSystems();
 
         // These mirror the equivalent Init functions on MaterialCanvasApplication.
@@ -102,6 +102,9 @@ namespace MaterialCanvas
 
         //! Not owned. Valid only while the pane is open.
         MaterialCanvasPaneWindow* m_paneWindow = nullptr;
+
+        //! Stays set after ReleaseSystems. While unset, Deactivate must not touch the project's files.
+        bool m_systemsWereInitialized = false;
 
         static MaterialCanvasEditorSystemComponent* s_instance;
     };
