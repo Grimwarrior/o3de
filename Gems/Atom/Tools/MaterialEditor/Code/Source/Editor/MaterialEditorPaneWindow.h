@@ -32,6 +32,7 @@ namespace MaterialEditor
     protected:
         // QWidget overrides...
         bool event(QEvent* event) override;
+        void closeEvent(QCloseEvent* closeEvent) override;
 
     private:
         // AzToolsFramework::AssetBrowser::AssetBrowserInteractionNotificationBus::Handler overrides...

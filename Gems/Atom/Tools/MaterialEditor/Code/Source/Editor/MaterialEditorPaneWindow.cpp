@@ -18,6 +18,7 @@
 #include <Editor/MaterialEditorPaneWindow.h>
 
 #include <QAction>
+#include <QCloseEvent>
 #include <QKeyEvent>
 #include <QMenu>
 #include <QMenuBar>
@@ -144,6 +145,28 @@ namespace MaterialEditor
         }
 
         return MaterialEditorMainWindow::event(event);
+    }
+
+    void MaterialEditorPaneWindow::closeEvent(QCloseEvent* closeEvent)
+    {
+        MaterialEditorMainWindow::closeEvent(closeEvent);
+
+        // Cancelled at the prompt for unsaved documents.
+        if (!closeEvent->isAccepted())
+        {
+            return;
+        }
+
+        // Quitting the Editor ends the process before any destructor or Deactivate can save, so write the settings now.
+        if (m_assetBrowser)
+        {
+            m_assetBrowser->SaveSettings();
+        }
+
+        if (auto systemComponent = MaterialEditorEditorSystemComponent::GetInstance())
+        {
+            systemComponent->SaveSettings();
+        }
     }
 
     void MaterialEditorPaneWindow::AddContextMenuActions(

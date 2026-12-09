@@ -50,6 +50,9 @@ namespace MaterialEditor
         //! Called by the pane window on construction and destruction.
         void SetPaneWindow(MaterialEditorPaneWindow* paneWindow);
 
+        //! Writes the settings registry to the standalone tool's settings file, leaving out the pane-only overrides.
+        void SaveSettings();
+
     private:
         MaterialEditorEditorSystemComponent(const MaterialEditorEditorSystemComponent&) = delete;
         MaterialEditorEditorSystemComponent& operator=(const MaterialEditorEditorSystemComponent&) = delete;
@@ -67,9 +70,8 @@ namespace MaterialEditor
         //! Saves settings and destroys the tool systems. Safe to call repeatedly.
         void ReleaseSystems();
 
-        //! Reads and writes the standalone tool's settings file, so both share viewport presets, recent files and options.
+        //! Reads the standalone tool's settings file, so both share viewport presets, recent files and options.
         void LoadSettings();
-        void SaveSettings();
 
         AZStd::unique_ptr<AtomToolsFramework::AtomToolsDocumentSystem> m_documentSystem;
         AZStd::unique_ptr<AtomToolsFramework::EntityPreviewViewportSettingsSystem> m_viewportSettingsSystem;

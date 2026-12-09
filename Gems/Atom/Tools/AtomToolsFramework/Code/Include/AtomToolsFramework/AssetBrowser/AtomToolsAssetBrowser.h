@@ -74,6 +74,10 @@ namespace AtomToolsFramework
         //! Open the currently selected asset browser entries using the registered file openers.
         void OpenSelectedEntries();
 
+        //! Writes the filter options to the settings registry. The destructor does this too, but it never runs in a host that
+        //! exits without destroying its widgets, like the Editor.
+        void SaveSettings();
+
     protected:
         AzToolsFramework::AssetBrowser::FilterConstType CreateFilter() const;
         void UpdateFilter();
@@ -83,7 +87,6 @@ namespace AtomToolsFramework
         void InitOptionsMenu();
         void InitSettingsHandler();
         void InitSettings();
-        void SaveSettings();
 
         void UpdateFileTypeFilters();
 
