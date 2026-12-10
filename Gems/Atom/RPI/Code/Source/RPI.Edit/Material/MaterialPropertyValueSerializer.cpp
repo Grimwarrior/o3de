@@ -22,11 +22,27 @@
 #include <AzCore/Serialization/Json/StackedString.h>
 
 #include <AzCore/Serialization/Json/JsonUtils.h>
+#include <AzCore/Serialization/SerializeContext.h>
+#include <AzCore/std/algorithm.h>
 
 namespace AZ
 {
     namespace RPI
     {
+        namespace
+        {
+            bool HasSamplerStateField(const rapidjson::Value& inputValue, const JsonDeserializerContext& context)
+            {
+                const auto* samplerClass = context.GetSerializeContext()->FindClassData(azrtti_typeid<RHI::SamplerState>());
+                return samplerClass && AZStd::any_of(
+                    samplerClass->m_elements.begin(), samplerClass->m_elements.end(),
+                    [&inputValue](const SerializeContext::ClassElement& field)
+                    {
+                        return inputValue.HasMember(field.m_name);
+                    });
+            }
+        } // namespace
+
         AZ_CLASS_ALLOCATOR_IMPL(JsonMaterialPropertyValueSerializer, SystemAllocator);
 
         template<typename T>
@@ -85,6 +101,11 @@ namespace AZ
             {
                 result.Combine(LoadVariant<Vector2>(*property, Vector2{0.0f, 0.0f}, inputValue, context));
             }
+            else if (inputValue.IsObject() && HasSamplerStateField(inputValue, context))
+            {
+                // The vector loader accepts objects with missing components and would consume sampler settings as defaults.
+                result.Combine(LoadVariant<RHI::SamplerState>(*property, RHI::SamplerState{}, inputValue, context));
+            }
             else if (inputValue.IsObject())
             {
                 JsonSerializationResult::ResultCode resultCode = LoadVariant<Color>(*property, Color::CreateZero(), inputValue, context);
@@ -102,11 +123,6 @@ namespace AZ
                 if(resultCode.GetProcessing() != JsonSerializationResult::Processing::Completed)
                 {
                     resultCode = LoadVariant<Vector2>(*property, Vector2::CreateZero(), inputValue, context);
-                }
-
-                if(resultCode.GetProcessing() != JsonSerializationResult::Processing::Completed)
-                {
-                    resultCode = LoadVariant<RHI::SamplerState>(*property, RHI::SamplerState{}, inputValue, context);
                 }
 
                 if(resultCode.GetProcessing() == JsonSerializationResult::Processing::Completed)
