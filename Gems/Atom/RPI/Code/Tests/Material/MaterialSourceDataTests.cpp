@@ -123,7 +123,8 @@ namespace UnitTest
                                         {"name": "MyFloat4", "type": "Vector4"},
                                         {"name": "MyColor", "type": "Color"},
                                         {"name": "MyImage", "type": "Image"},
-                                        {"name": "MyEnum", "type": "Enum", "enumValues": ["Enum0", "Enum1", "Enum2"], "defaultValue": "Enum0"}
+                                        {"name": "MyEnum", "type": "Enum", "enumValues": ["Enum0", "Enum1", "Enum2"], "defaultValue": "Enum0"},
+                                        {"name": "MySamplerState", "type": "SamplerState"}
                                     ]
                                 }
                             ]
@@ -832,7 +833,7 @@ namespace UnitTest
         MaterialSourceData material;
         JsonTestResult loadResult = LoadTestDataFromJson(material, inputJson);
         auto materialAssetResult = material.CreateMaterialAsset(Uuid::CreateRandom(), "test.material");
-        EXPECT_TRUE(materialAssetResult);
+        ASSERT_TRUE(materialAssetResult);
         MaterialPropertyIndex propertyIndex = materialAssetResult.GetValue()->GetMaterialPropertiesLayout()->FindPropertyIndex(MaterialPropertyId{groupName, propertyName});
         CheckSimilar(expectedFinalValue, materialAssetResult.GetValue()->GetPropertyValues()[propertyIndex.GetIndex()].GetValue<PropertyTypeT>());
     }
@@ -885,6 +886,22 @@ namespace UnitTest
         CheckEndToEndDataTypeResolution("MyFloat4", "{\"y\":0.2, \"x\":0.1}", Vector4{0.1f, 0.2f, 0.0f, 0.0f});
         CheckEndToEndDataTypeResolution("MyFloat4", "{\"y\":0.2, \"x\":0.1, \"Z\":0.3}", Vector4{0.1f, 0.2f, 0.3f, 0.0f});
         CheckEndToEndDataTypeResolution("MyFloat4", "{\"y\":0.2, \"W\":0.4, \"x\":0.1, \"Z\":0.3}", Vector4{0.1f, 0.2f, 0.3f, 0.4f});
+    }
+
+    TEST_F(MaterialSourceDataTests, TestEndToEndSamplerStateOverride)
+    {
+        RHI::SamplerState expectedSampler;
+        expectedSampler.m_anisotropyMax = 16;
+        expectedSampler.m_filterMin = RHI::FilterMode::Linear;
+        expectedSampler.m_filterMag = RHI::FilterMode::Linear;
+        expectedSampler.m_filterMip = RHI::FilterMode::Linear;
+        CheckEndToEndDataTypeResolution(
+            "MySamplerState", R"({"m_anisotropyMax":16,"m_filterMin":"Linear","m_filterMag":"Linear","m_filterMip":"Linear"})",
+            expectedSampler);
+
+        RHI::SamplerState expectedPartialSampler;
+        expectedPartialSampler.m_addressU = RHI::AddressMode::Clamp;
+        CheckEndToEndDataTypeResolution("MySamplerState", R"({"m_addressU":"Clamp"})", expectedPartialSampler);
     }
 
     TEST_F(MaterialSourceDataTests, CreateMaterialAssetFromSourceData_MultiLevelDataInheritance)
