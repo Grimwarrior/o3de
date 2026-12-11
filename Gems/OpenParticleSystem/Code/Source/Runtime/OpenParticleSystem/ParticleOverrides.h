@@ -196,8 +196,11 @@ namespace OpenParticle
         AZ::Color m_color = AZ::Color::CreateOne();
         bool m_overrideColorOverLife = false;
         ColorOverLifeOverrideMode m_colorOverLifeMode = ColorOverLifeOverrideMode::Gradient;
-        AZStd::vector<ParticleColorKey> m_colorOverLife = DefaultColorOverLife();
-        AZStd::vector<ParticleColorKey> m_secondColorOverLife = DefaultColorOverLife();
+        // These start empty on purpose. The JSON loader appends to a container that already holds elements (it only clears
+        // when asked to), so keys set here would be loaded again on top of the saved ones and every save would grow the
+        // lists. The editor component fills them from the asset, or DefaultColorOverLife(), while the override is off.
+        AZStd::vector<ParticleColorKey> m_colorOverLife;
+        AZStd::vector<ParticleColorKey> m_secondColorOverLife;
         AZ::Color m_randomColorA = AZ::Color::CreateOne();
         AZ::Color m_randomColorB = AZ::Color(0.0f, 0.0f, 0.0f, 1.0f);
         bool m_overrideForce = false;

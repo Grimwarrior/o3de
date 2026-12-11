@@ -172,3 +172,24 @@ if(PAL_TRAIT_BUILD_HOST_TOOLS)
     ly_create_alias(NAME ${gem_name}.Builders NAMESPACE Gem TARGETS Gem::${gem_name}.Builder)
 
 endif()
+
+if(PAL_TRAIT_BUILD_TESTS_SUPPORTED AND PAL_TRAIT_BUILD_HOST_TOOLS)
+    ly_add_target(
+        NAME ${gem_name}.Tests ${PAL_TRAIT_TEST_TARGET_TYPE}
+        NAMESPACE Gem
+        FILES_CMAKE
+            openparticlesystem_tests_files.cmake
+        INCLUDE_DIRECTORIES
+            PRIVATE
+                Source/Runtime
+        BUILD_DEPENDENCIES
+            PRIVATE
+                AZ::AzTest
+                AZ::AzCore
+                Gem::SimuCoreParticleModules.Static
+    )
+
+    ly_add_googletest(
+        NAME Gem::${gem_name}.Tests
+    )
+endif()

@@ -355,6 +355,13 @@ namespace OpenParticle
                 settings.m_randomColorA = asset.m_randomColorA;
                 settings.m_randomColorB = asset.m_randomColorB;
             }
+            else if (!settings.m_overrideColorOverLife)
+            {
+                // Nothing to follow: show the default gradient. This also restores levels whose unused lists were bloated by
+                // keys being appended on every load.
+                settings.m_colorOverLife = EmitterOverrideSettings::DefaultColorOverLife();
+                settings.m_secondColorOverLife = EmitterOverrideSettings::DefaultColorOverLife();
+            }
             if (!settings.m_overrideForce && asset.m_force)
             {
                 settings.m_force = *asset.m_force;
