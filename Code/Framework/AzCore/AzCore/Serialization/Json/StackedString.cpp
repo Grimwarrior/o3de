@@ -7,28 +7,27 @@
  */
 
 #include <AzCore/Serialization/Json/StackedString.h>
-#include <AzCore/std/string/fixed_string.h>
-#include <AzCore/std/ranges/join_view.h>
-#include <AzCore/std/ranges/transform_view.h>
 
 namespace AZ
 {
-    //! For JSON Pointer "~" is the escape character and "/"
-    //! indicate the start of a reference token
-    //! They escape to '~' -> "~0' and `/` = "~1"
-    //! @return a fixed_string with max size for two characters
-    //! to accomodate the escape tokens
-    [[nodiscard]] static AZStd::fixed_string<2> EncodeJsonPointerCharacter(char elem)
+    //! Appends a JSON Pointer reference token. "~" is the escape character and "/" starts a reference token, so they are written as
+    //! "~0" and "~1". Tokens rarely hold either one, so everything between them is appended in one go: every value that is
+    //! serialized pushes a token, and appending one character at a time was a large part of the cost.
+    static void AppendJsonPointerToken(OSString& path, AZStd::string_view token)
     {
-        switch (elem)
+        size_t start = 0;
+        for (size_t i = 0; i < token.size(); ++i)
         {
-        case JsonPointerEscape:
-            return AZStd::fixed_string<2>(JsonPointerEncodedEscape);
-        case JsonPointerReferenceTokenPrefix:
-            return AZStd::fixed_string<2>(JsonPointerEncodedReferenceTokenPrefix);
-        default:
-            return AZStd::fixed_string<2>{ elem };
+            if (token[i] == JsonPointerEscape || token[i] == JsonPointerReferenceTokenPrefix)
+            {
+                const AZStd::string_view encoded =
+                    token[i] == JsonPointerEscape ? JsonPointerEncodedEscape : JsonPointerEncodedReferenceTokenPrefix;
+                path.append(token.data() + start, i - start);
+                path.append(encoded.data(), encoded.size());
+                start = i + 1;
+            }
         }
+        path.append(token.data() + start, token.size() - start);
     }
 
     StackedString::StackedString(Format format)
@@ -53,12 +52,7 @@ namespace AZ
                 return;
             case Format::JsonPointer:
                 m_string += '/';
-                // encode the escape characters in the reference token and flatten the view of fixed_strings
-                // to allow iteration over each chacter
-                for (char elem : value | AZStd::views::transform(&EncodeJsonPointerCharacter) | AZStd::views::join)
-                {
-                    m_string += elem;
-                }
+                AppendJsonPointerToken(m_string, value);
                 return;
             default:
                 if (!m_string.empty())

@@ -1127,6 +1127,25 @@ namespace JsonSerializationTests
         CheckUnsupportedCreateMergePatch(R"(42)", R"({"a": { "b": null }})");
     }
 
+    TEST_F(JsonPatchingSerializationTests, CreatePatch_MemberNamesWithCharactersThatNeedEscaping_PathsAreEncoded)
+    {
+        rapidjson::Document source;
+        source.Parse(R"({ "plain": { "~": 1, "/": 1, "~/": 1, "a/b~c": 1, "/start": 1, "end~": 1 } })");
+        rapidjson::Document target;
+        target.Parse(R"({ "plain": { "~": 2, "/": 2, "~/": 2, "a/b~c": 2, "/start": 2, "end~": 2 } })");
+
+        AZ::JsonSerialization::CreatePatch(
+            *m_jsonDocument, m_jsonDocument->GetAllocator(), source, target, AZ::JsonMergeApproach::JsonPatch);
+
+        Expect_DocStrEq(
+            R"([{"op":"replace","path":"/plain/~0","value":2},)"
+            R"({"op":"replace","path":"/plain/~1","value":2},)"
+            R"({"op":"replace","path":"/plain/~0~1","value":2},)"
+            R"({"op":"replace","path":"/plain/a~1b~0c","value":2},)"
+            R"({"op":"replace","path":"/plain/~1start","value":2},)"
+            R"({"op":"replace","path":"/plain/end~0","value":2}])");
+    }
+
     TEST_F(JsonPatchingSerializationTests, CreatePatch_UseJsonPatchReorderedMembers_EmptyPatch)
     {
         rapidjson::Document source;
