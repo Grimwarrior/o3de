@@ -8,6 +8,7 @@
 
 #include <Prefab/PrefabTestFixture.h>
 
+#include <AzCore/Component/EntityBus.h>
 #include <AzToolsFramework/Entity/EditorEntityHelpers.h>
 #include <AzToolsFramework/Prefab/Undo/PrefabUndo.h>
 #include <AzToolsFramework/Prefab/Undo/PrefabUndoEntityOverrides.h>
@@ -16,6 +17,103 @@
 namespace UnitTest
 {
     using PrefabUndoEditEntityTests = PrefabTestFixture;
+
+    //! Counts how often the entities are deactivated, which happens when one is made again from its prefab DOM.
+    class EntityDeactivationCounter : private AZ::EntityBus::MultiHandler
+    {
+    public:
+        explicit EntityDeactivationCounter(AZStd::initializer_list<AZ::EntityId> entityIds)
+        {
+            for (const AZ::EntityId& entityId : entityIds)
+            {
+                BusConnect(entityId);
+            }
+        }
+
+        ~EntityDeactivationCounter() override
+        {
+            BusDisconnect();
+        }
+
+        int m_count = 0;
+
+    private:
+        void OnEntityDeactivated(const AZ::EntityId&) override
+        {
+            ++m_count;
+        }
+    };
+
+    TEST_F(PrefabUndoEditEntityTests, UndoAndRedoOfAVisibilityChangeSetTheFlagWithoutReloadingTheEntities)
+    {
+        const AZ::EntityId parentId = CreateEditorEntityUnderRoot("Parent");
+        const AZ::EntityId childId = CreateEditorEntity("Child", parentId);
+        PropagateAllTemplateChanges();
+        {
+            AzToolsFramework::ScopedUndoBatch undoBatch("Hide entities");
+            AzToolsFramework::SetEntityVisibility(parentId, false);
+        }
+        PropagateAllTemplateChanges();
+        ASSERT_FALSE(AzToolsFramework::IsEntitySetToBeVisible(childId));
+
+        const EntityDeactivationCounter deactivations({ parentId, childId });
+
+        Undo();
+        EXPECT_TRUE(AzToolsFramework::IsEntitySetToBeVisible(parentId));
+        EXPECT_TRUE(AzToolsFramework::IsEntitySetToBeVisible(childId));
+
+        Redo();
+        EXPECT_FALSE(AzToolsFramework::IsEntitySetToBeVisible(parentId));
+        EXPECT_FALSE(AzToolsFramework::IsEntitySetToBeVisible(childId));
+
+        EXPECT_EQ(deactivations.m_count, 0);
+    }
+
+    TEST_F(PrefabUndoEditEntityTests, UndoAndRedoOfALockChangeSetTheFlagWithoutReloadingTheEntities)
+    {
+        const AZ::EntityId parentId = CreateEditorEntityUnderRoot("Parent");
+        const AZ::EntityId childId = CreateEditorEntity("Child", parentId);
+        PropagateAllTemplateChanges();
+        {
+            AzToolsFramework::ScopedUndoBatch undoBatch("Lock entities");
+            AzToolsFramework::SetEntityLockState(parentId, true);
+        }
+        PropagateAllTemplateChanges();
+        ASSERT_TRUE(AzToolsFramework::IsEntitySetToBeLocked(childId));
+
+        const EntityDeactivationCounter deactivations({ parentId, childId });
+
+        Undo();
+        EXPECT_FALSE(AzToolsFramework::IsEntitySetToBeLocked(parentId));
+        EXPECT_FALSE(AzToolsFramework::IsEntitySetToBeLocked(childId));
+
+        Redo();
+        EXPECT_TRUE(AzToolsFramework::IsEntitySetToBeLocked(parentId));
+        EXPECT_TRUE(AzToolsFramework::IsEntitySetToBeLocked(childId));
+
+        EXPECT_EQ(deactivations.m_count, 0);
+    }
+
+    TEST_F(PrefabUndoEditEntityTests, UndoOfAVisibilityChangeMadeWithAnotherChangeStillReloadsTheEntity)
+    {
+        const AZ::EntityId entityId = CreateEditorEntityUnderRoot("Before");
+        PropagateAllTemplateChanges();
+        {
+            AzToolsFramework::ScopedUndoBatch undoBatch("Hide and rename entity");
+            AzToolsFramework::SetEntityVisibility(entityId, false);
+            AzToolsFramework::GetEntityById(entityId)->SetName("After");
+            undoBatch.MarkEntityDirty(entityId);
+        }
+        PropagateAllTemplateChanges();
+
+        const EntityDeactivationCounter deactivations({ entityId });
+
+        Undo();
+        ASSERT_TRUE(AzToolsFramework::GetEntityById(entityId));
+        EXPECT_EQ(AzToolsFramework::GetEntityById(entityId)->GetName(), "Before");
+        EXPECT_TRUE(AzToolsFramework::IsEntitySetToBeVisible(entityId));
+        EXPECT_GT(deactivations.m_count, 0);
+    }
 
     TEST_F(PrefabUndoEditEntityTests, EntityChangeRecordedByThePublicInterfaceCanBeUndoneAndRedone)
     {
