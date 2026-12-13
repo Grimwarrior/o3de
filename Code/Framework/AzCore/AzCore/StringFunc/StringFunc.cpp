@@ -2468,7 +2468,10 @@ namespace AZ::StringFunc
             |5 4 3 2 1 0|5 4 3 2 1 0|5 4 3 2 1 0|5 4 3 2 1 0|
             +--1.index--+--2.index--+--3.index--+--4.index--+
             */
-            AZStd::string result;
+            // The length is known up front, so the characters are written in place. Appending them one at a time dominated the
+            // serialization of byte streams of many megabytes. Filling with the pad character leaves the padding already set.
+            AZStd::string result((size + 2) / 3 * 4, base64pad);
+            char* out = result.data();
 
             const size_t remainder = size % 3;
             const size_t alignEndSize = size - remainder;
@@ -2478,26 +2481,23 @@ namespace AZ::StringFunc
             {
                 encodeBuf = &in[encodeIndex];
 
-                result.push_back(c_base64Table[(encodeBuf[0] & 0xfc) >> 2]);
-                result.push_back(c_base64Table[((encodeBuf[0] & 0x03) << 4) | ((encodeBuf[1] & 0xf0) >> 4)]);
-                result.push_back(c_base64Table[((encodeBuf[1] & 0x0f) << 2) | ((encodeBuf[2] & 0xc0) >> 6)]);
-                result.push_back(c_base64Table[encodeBuf[2] & 0x3f]);
+                *out++ = c_base64Table[(encodeBuf[0] & 0xfc) >> 2];
+                *out++ = c_base64Table[((encodeBuf[0] & 0x03) << 4) | ((encodeBuf[1] & 0xf0) >> 4)];
+                *out++ = c_base64Table[((encodeBuf[1] & 0x0f) << 2) | ((encodeBuf[2] & 0xc0) >> 6)];
+                *out++ = c_base64Table[encodeBuf[2] & 0x3f];
             }
 
             encodeBuf = &in[encodeIndex];
             if (remainder == 2)
             {
-                result.push_back(c_base64Table[(encodeBuf[0] & 0xfc) >> 2]);
-                result.push_back(c_base64Table[((encodeBuf[0] & 0x03) << 4) | ((encodeBuf[1] & 0xf0) >> 4)]);
-                result.push_back(c_base64Table[((encodeBuf[1] & 0x0f) << 2)]);
-                result.push_back(base64pad);
+                *out++ = c_base64Table[(encodeBuf[0] & 0xfc) >> 2];
+                *out++ = c_base64Table[((encodeBuf[0] & 0x03) << 4) | ((encodeBuf[1] & 0xf0) >> 4)];
+                *out++ = c_base64Table[((encodeBuf[1] & 0x0f) << 2)];
             }
             else if (remainder == 1)
             {
-                result.push_back(c_base64Table[(encodeBuf[0] & 0xfc) >> 2]);
-                result.push_back(c_base64Table[(encodeBuf[0] & 0x03) << 4]);
-                result.push_back(base64pad);
-                result.push_back(base64pad);
+                *out++ = c_base64Table[(encodeBuf[0] & 0xfc) >> 2];
+                *out++ = c_base64Table[(encodeBuf[0] & 0x03) << 4];
             }
 
             return result;

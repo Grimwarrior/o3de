@@ -121,6 +121,35 @@ namespace AZ
 
         ASSERT_EQ(input, expectedResult);
     }
+    TEST_F(StringFuncTest, Base64_Encode_MatchesRfc4648TestVectors)
+    {
+        const AZStd::pair<AZStd::string_view, AZStd::string_view> vectors[] = {
+            { "", "" },           { "f", "Zg==" },        { "fo", "Zm8=" },          { "foo", "Zm9v" },
+            { "foob", "Zm9vYg==" }, { "fooba", "Zm9vYmE=" }, { "foobar", "Zm9vYmFy" },
+        };
+
+        for (const auto& [plain, encoded] : vectors)
+        {
+            EXPECT_EQ(AZ::StringFunc::Base64::Encode(reinterpret_cast<const AZ::u8*>(plain.data()), plain.size()), encoded);
+        }
+    }
+
+    TEST_F(StringFuncTest, Base64_EncodeThenDecode_ReturnsEveryByteForEveryRemainder)
+    {
+        AZStd::vector<AZ::u8> data;
+        for (int size = 0; size <= 256; ++size)
+        {
+            const AZStd::string encoded = AZ::StringFunc::Base64::Encode(data.data(), data.size());
+            EXPECT_EQ(encoded.size(), (data.size() + 2) / 3 * 4);
+
+            AZStd::vector<AZ::u8> decoded;
+            EXPECT_TRUE(AZ::StringFunc::Base64::Decode(decoded, encoded.data(), encoded.size()));
+            EXPECT_EQ(decoded, data);
+
+            data.push_back(static_cast<AZ::u8>(255 - size));
+        }
+    }
+
     TEST_F(StringFuncTest, Join_PathsWithNoOverlappingDirectoriesDisabled_Success)
     {
         AZStd::string path1 = "1/2/3/4";
