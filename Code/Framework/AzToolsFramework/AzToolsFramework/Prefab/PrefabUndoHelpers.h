@@ -68,13 +68,15 @@ namespace AzToolsFramework
             //! @param updateCache Flag that determines if the cached instance DOM is updated to avoid reloading in next tick.
             //! @param instanceToSkipInUpdate - if not nullopt, it indicates to this function that it can skip this entity
             //!                                 in the "propagate to other instances" queue, as this instance will have already been manually updated.
+            //! @param redoPatch The patch between the two DOMs, if the caller has already made it (see PrefabUndoEntityUpdate::Capture).
             AZTF_API void UpdateEntity(
                 const PrefabDomValue& entityDomBeforeUpdatingEntity,
                 const PrefabDomValue& entityDomAfterUpdatingEntity,
                 AZ::EntityId entityId,
                 UndoSystem::URSequencePoint* undoBatch,
                 bool updateCache = true,
-                InstanceOptionalConstReference instanceToSkipInUpdate = AZStd::nullopt
+                InstanceOptionalConstReference instanceToSkipInUpdate = AZStd::nullopt,
+                const PrefabDomValue* redoPatch = nullptr
             );
 
             //! Helper function for updating entities as overrides to focused template with undo-redo support.

@@ -62,7 +62,14 @@ namespace AzToolsFramework
 
             explicit PrefabUndoEntityUpdate(const AZStd::string& undoOperationName);
 
-            void Capture(const PrefabDomValue& initialState, const PrefabDomValue& endState, AZ::EntityId entity, bool updateCache = true);
+            //! @param redoPatch The patch from initialState to endState with its paths already leading to the entity, when the
+            //!                  caller has made it. It is made here when null.
+            void Capture(
+                const PrefabDomValue& initialState,
+                const PrefabDomValue& endState,
+                AZ::EntityId entity,
+                bool updateCache = true,
+                const PrefabDomValue* redoPatch = nullptr);
 
             void Undo() override;
             void Redo() override;

@@ -1034,7 +1034,8 @@ namespace AzToolsFramework
                     // We can do this because handleEntityChange will take care of updating both the instance's cached dom as well as the template,
                     // and the AZ::Entity itself is already up to date due to this, because it was created by serializing, so only OTHER instances
                     // of the same prefab need an update.
-                    Internal_HandleEntityChange(parentUndoBatch, entityId, beforeState, afterState, owningInstance);
+                    // 'patch' is the redo patch of this change, so it does not have to be made a second time.
+                    Internal_HandleEntityChange(parentUndoBatch, entityId, beforeState, afterState, owningInstance, &patch);
 
                     if (isNewParentOwnedByDifferentInstance)
                     {
@@ -1060,11 +1061,12 @@ namespace AzToolsFramework
 
         void PrefabPublicHandler::Internal_HandleEntityChange(
             UndoSystem::URSequencePoint* undoBatch, AZ::EntityId entityId, PrefabDom& beforeState,
-            PrefabDom& afterState, InstanceOptionalConstReference instanceToSkipUpdateQueue )
+            PrefabDom& afterState, InstanceOptionalConstReference instanceToSkipUpdateQueue, const PrefabDom* redoPatch)
         {
             // Update the state of the entity
             constexpr bool updateCache = true;
-            PrefabUndoHelpers::UpdateEntity(beforeState, afterState, entityId, undoBatch, updateCache, instanceToSkipUpdateQueue);
+            PrefabUndoHelpers::UpdateEntity(
+                beforeState, afterState, entityId, undoBatch, updateCache, instanceToSkipUpdateQueue, redoPatch);
         }
 
         void PrefabPublicHandler::Internal_HandleInstanceChange(

@@ -110,11 +110,12 @@ namespace AzToolsFramework
                 AZ::EntityId entityId,
                 UndoSystem::URSequencePoint* undoBatch,
                 bool updateCache,
-                InstanceOptionalConstReference instanceToSkipInUpdate)
+                InstanceOptionalConstReference instanceToSkipInUpdate,
+                const PrefabDomValue* redoPatch)
             {
                 PrefabUndoEntityUpdate* state = aznew PrefabUndoEntityUpdate("Undo Updating Entity");
                 state->SetParent(undoBatch);
-                state->Capture(entityDomBeforeUpdatingEntity, entityDomAfterUpdatingEntity, entityId, updateCache);
+                state->Capture(entityDomBeforeUpdatingEntity, entityDomAfterUpdatingEntity, entityId, updateCache, redoPatch);
                 state->Redo(instanceToSkipInUpdate);
             }
 

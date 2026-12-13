@@ -17,6 +17,28 @@ namespace UnitTest
 {
     using PrefabUndoEditEntityTests = PrefabTestFixture;
 
+    TEST_F(PrefabUndoEditEntityTests, EntityChangeRecordedByThePublicInterfaceCanBeUndoneAndRedone)
+    {
+        const AZ::EntityId entityId = CreateEditorEntityUnderRoot("Before");
+        {
+            AzToolsFramework::ScopedUndoBatch undoBatch("Rename entity");
+            AzToolsFramework::GetEntityById(entityId)->SetName("After");
+            const PrefabOperationResult result =
+                m_prefabPublicInterface->GenerateUndoNodesForEntityChangeAndUpdateCache(entityId, undoBatch.GetUndoBatch());
+            ASSERT_TRUE(result.IsSuccess());
+        }
+        PropagateAllTemplateChanges();
+
+        // Entities may be deleted and made again by each step, so they are looked up by id every time.
+        Undo();
+        ASSERT_TRUE(AzToolsFramework::GetEntityById(entityId));
+        EXPECT_EQ(AzToolsFramework::GetEntityById(entityId)->GetName(), "Before");
+
+        Redo();
+        ASSERT_TRUE(AzToolsFramework::GetEntityById(entityId));
+        EXPECT_EQ(AzToolsFramework::GetEntityById(entityId)->GetName(), "After");
+    }
+
     TEST_F(PrefabUndoEditEntityTests, EditEntity)
     {
         const AZStd::string wheelEntityName = "Wheel";

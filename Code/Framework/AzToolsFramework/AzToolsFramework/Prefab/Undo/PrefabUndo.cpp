@@ -93,7 +93,11 @@ namespace AzToolsFramework
         }
 
         void PrefabUndoEntityUpdate::Capture(
-            const PrefabDomValue& initialState, const PrefabDomValue& endState, AZ::EntityId entityId, bool updateCache)
+            const PrefabDomValue& initialState,
+            const PrefabDomValue& endState,
+            AZ::EntityId entityId,
+            bool updateCache,
+            const PrefabDomValue* redoPatch)
         {
             //get the entity alias for future undo/redo
             auto instanceReference = m_instanceEntityMapperInterface->FindOwningInstance(entityId);
@@ -113,7 +117,14 @@ namespace AzToolsFramework
 
             //generate undo/redo patches
             const AZStd::string& entityAliasPath = m_instanceToTemplateInterface->GenerateEntityAliasPath(entityId);
-            PrefabUndoUtils::GenerateAndAppendPatch(m_redoPatch, initialState, endState, entityAliasPath);
+            if (redoPatch)
+            {
+                m_redoPatch.CopyFrom(*redoPatch, m_redoPatch.GetAllocator());
+            }
+            else
+            {
+                PrefabUndoUtils::GenerateAndAppendPatch(m_redoPatch, initialState, endState, entityAliasPath);
+            }
             PrefabUndoUtils::GenerateAndAppendPatch(m_undoPatch, endState, initialState, entityAliasPath);
 
             // Preemptively updates the cached DOM to prevent reloading instance DOM.
