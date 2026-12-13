@@ -11,10 +11,82 @@
 #include <AzCore/Serialization/Json/JsonMerger.h>
 #include <AzCore/Serialization/Json/JsonSerialization.h>
 #include <AzCore/Serialization/Json/StackedString.h>
+#include <AzCore/std/containers/unordered_map.h>
 #include <AzCore/std/string/fixed_string.h>
 
 namespace AZ
 {
+    namespace
+    {
+        // Finds members of an object by name while the caller walks another object that mostly holds the same members in mostly the
+        // same order, as is the case when creating a patch. rapidjson's FindMember is a linear search, so using it for every member
+        // is quadratic, which takes many seconds for objects with tens of thousands of members such as the entities of a large prefab.
+        class JsonMergerMemberLookup
+        {
+        public:
+            explicit JsonMergerMemberLookup(const rapidjson::Value& object)
+                : m_object(object)
+                , m_next(object.MemberBegin())
+            {
+            }
+
+            // Returns the member with the given name or MemberEnd() of the object. The object must not change while this is in use.
+            rapidjson::Value::ConstMemberIterator Find(const rapidjson::Value& name)
+            {
+                // The member after the previous match is the one looked for as long as both objects are in step.
+                if (m_next != m_object.MemberEnd() && m_next->name == name)
+                {
+                    return m_next++;
+                }
+
+                rapidjson::Value::ConstMemberIterator result = m_object.MemberEnd();
+                if (m_object.MemberCount() <= MaxMembersForLinearSearch)
+                {
+                    result = m_object.FindMember(name);
+                }
+                else
+                {
+                    if (m_index.empty())
+                    {
+                        BuildIndex();
+                    }
+                    if (auto found = m_index.find(ToStringView(name)); found != m_index.end())
+                    {
+                        result = found->second;
+                    }
+                }
+
+                if (result != m_object.MemberEnd())
+                {
+                    m_next = result + 1;
+                }
+                return result;
+            }
+
+        private:
+            static constexpr rapidjson::SizeType MaxMembersForLinearSearch = 16;
+
+            static AZStd::string_view ToStringView(const rapidjson::Value& name)
+            {
+                return AZStd::string_view(name.GetString(), name.GetStringLength());
+            }
+
+            void BuildIndex()
+            {
+                m_index.reserve(m_object.MemberCount());
+                for (auto member = m_object.MemberBegin(); member != m_object.MemberEnd(); ++member)
+                {
+                    // Keeps the first of any duplicated names, which is the one FindMember returns.
+                    m_index.emplace(ToStringView(member->name), member);
+                }
+            }
+
+            const rapidjson::Value& m_object;
+            rapidjson::Value::ConstMemberIterator m_next;
+            AZStd::unordered_map<AZStd::string_view, rapidjson::Value::ConstMemberIterator> m_index;
+        };
+    } // namespace
+
     JsonSerializationResult::ResultCode JsonMerger::ApplyPatch(rapidjson::Value& target,
         rapidjson::Document::AllocatorType& allocator, const rapidjson::Value& patch,
         JsonApplyPatchSettings& settings)
@@ -542,10 +614,11 @@ namespace AZ
         if (source.IsObject() && target.IsObject())
         {
             ResultCode resultCode(Tasks::CreatePatch);
+            JsonMergerMemberLookup sourceMembers(source);
             for (const auto& field : target.GetObject())
             {
                 ScopedStackedString entryName(element, AZStd::string_view(field.name.GetString(), field.name.GetStringLength()));
-                auto sourceField = source.FindMember(field.name);
+                auto sourceField = sourceMembers.Find(field.name);
                 if (sourceField != source.MemberEnd())
                 {
                     resultCode.Combine(CreatePatchInternal(patch, allocator, sourceField->value, field.value, element, settings));
@@ -563,11 +636,12 @@ namespace AZ
             }
 
             // Do an extra pass to find all the fields that are removed.
+            JsonMergerMemberLookup targetMembers(target);
             for (const auto& field : source.GetObject())
             {
                 ScopedStackedString entryName(element, AZStd::string_view(field.name.GetString(), field.name.GetStringLength()));
 
-                auto targetField = target.FindMember(field.name);
+                auto targetField = targetMembers.Find(field.name);
                 if (targetField == target.MemberEnd())
                 {
                     patch.PushBack(CreatePatchInternal_Remove(allocator, element), allocator);
@@ -686,13 +760,14 @@ namespace AZ
 
             if (source.IsObject())
             {
+                JsonMergerMemberLookup sourceMembers(source);
                 for (const auto& field : target.GetObject())
                 {
                     ScopedStackedString entryName(element, AZStd::string_view(field.name.GetString(), field.name.GetStringLength()));
 
                     rapidjson::Value value;
                     ResultCode result(Tasks::CreatePatch);
-                    auto sourceField = source.FindMember(field.name);
+                    auto sourceField = sourceMembers.Find(field.name);
                     if (sourceField != source.MemberEnd())
                     {
                         result = CreateMergePatchInternal(value, allocator, sourceField->value, field.value, element, settings);
@@ -721,11 +796,12 @@ namespace AZ
                 }
 
                 // Do an extra pass to find all the fields that are removed.
+                JsonMergerMemberLookup targetMembers(target);
                 for (const auto& field : source.GetObject())
                 {
                     ScopedStackedString entryName(element, AZStd::string_view(field.name.GetString(), field.name.GetStringLength()));
 
-                    auto targetField = target.FindMember(field.name);
+                    auto targetField = targetMembers.Find(field.name);
                     if (targetField == target.MemberEnd())
                     {
                         rapidjson::Value name;

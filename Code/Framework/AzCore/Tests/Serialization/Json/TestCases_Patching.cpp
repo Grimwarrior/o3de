@@ -1126,4 +1126,51 @@ namespace JsonSerializationTests
         CheckUnsupportedCreateMergePatch(R"(42)", R"({"a":null})");
         CheckUnsupportedCreateMergePatch(R"(42)", R"({"a": { "b": null }})");
     }
+
+    TEST_F(JsonPatchingSerializationTests, CreatePatch_UseJsonPatchReorderedMembers_EmptyPatch)
+    {
+        rapidjson::Document source;
+        source.Parse(R"({ "a": 1, "b": 2, "c": 3 })");
+        rapidjson::Document target;
+        target.Parse(R"({ "c": 3, "a": 1, "b": 2 })");
+
+        AZ::JsonSerialization::CreatePatch(
+            *m_jsonDocument, m_jsonDocument->GetAllocator(), source, target, AZ::JsonMergeApproach::JsonPatch);
+
+        Expect_DocStrEq("[]");
+    }
+
+    TEST_F(JsonPatchingSerializationTests, CreatePatch_LargeObjectWithMembersOutOfStep_OnlyRealDifferencesInPatch)
+    {
+        // Enough members that lookups by name go past the small object handling, with members that are removed, changed, swapped and
+        // added so that the two objects no longer line up.
+        rapidjson::Document source(rapidjson::kObjectType);
+        for (int i = 0; i < 40; ++i)
+        {
+            const AZStd::string name = AZStd::string::format("m%d", i);
+            source.AddMember(rapidjson::Value(name.c_str(), source.GetAllocator()), rapidjson::Value(i), source.GetAllocator());
+        }
+
+        rapidjson::Document target;
+        target.CopyFrom(source, target.GetAllocator());
+        target.EraseMember("m10");
+        target.EraseMember("m11");
+        target["m20"].SetInt(999);
+        target.FindMember("m30")->name.Swap(target.FindMember("m31")->name);
+        target.FindMember("m30")->value.Swap(target.FindMember("m31")->value);
+        target.AddMember("added", rapidjson::Value(1), target.GetAllocator());
+
+        AZ::JsonSerialization::CreatePatch(
+            *m_jsonDocument, m_jsonDocument->GetAllocator(), source, target, AZ::JsonMergeApproach::JsonPatch);
+        Expect_DocStrEq(R"([
+            { "op": "replace", "path": "/m20", "value": 999 },
+            { "op": "add", "path": "/added", "value": 1 },
+            { "op": "remove", "path": "/m10" },
+            { "op": "remove", "path": "/m11" }
+        ])");
+
+        AZ::JsonSerialization::CreatePatch(
+            *m_jsonDocument, m_jsonDocument->GetAllocator(), source, target, AZ::JsonMergeApproach::JsonMergePatch);
+        Expect_DocStrEq(R"({ "m20": 999, "added": 1, "m10": null, "m11": null })");
+    }
 } // namespace JsonSerializationTests
