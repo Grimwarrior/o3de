@@ -1,0 +1,153 @@
+{
+    "Type": "JsonSerialization",
+    "Version": 1,
+    "ClassName": "PassAsset",
+    "ClassData": {
+        "PassTemplate": {
+            "Name": "SsdResolveTemplate",
+            "PassClass": "MSAAResolveFullScreenPass",
+            "Slots": [
+                {
+                    "Name": "Height",
+                    "SlotType": "Input",
+                    "ScopeAttachmentUsage": "Shader",
+                    "ShaderInputName": "m_height"
+                },
+                {
+                    "Name": "HeightOutput",
+                    "SlotType": "Output",
+                    "ScopeAttachmentUsage": "RenderTarget",
+                    "LoadStoreAction": {
+                        "LoadAction": "DontCare"
+                    }
+                },
+                {
+                    "Name": "Settings",
+                    "SlotType": "Input",
+                    "ScopeAttachmentUsage": "Shader",
+                    "ShaderInputName": "m_settings"
+                },
+                {
+                    "Name": "SettingsOutput",
+                    "SlotType": "Output",
+                    "ScopeAttachmentUsage": "RenderTarget",
+                    "LoadStoreAction": {
+                        "LoadAction": "DontCare"
+                    }
+                },
+                {
+                    "Name": "Depth",
+                    "SlotType": "Input",
+                    "ScopeAttachmentUsage": "Shader",
+                    "ShaderInputName": "m_depth",
+                    "ImageViewDesc": {
+                        "AspectFlags": [
+                            "Depth"
+                        ]
+                    }
+                },
+                {
+                    "Name": "DepthOutput",
+                    "SlotType": "Output",
+                    "ScopeAttachmentUsage": "DepthStencil",
+                    "LoadStoreAction": {
+                        "LoadAction": "DontCare"
+                    }
+                }
+            ],
+            "ImageAttachments": [
+                {
+                    "Name": "HeightImage",
+                    "SizeSource": {
+                        "Source": {
+                            "Pass": "This",
+                            "Attachment": "Height"
+                        }
+                    },
+                    "ImageDescriptor": {
+                        "SharedQueueMask": "Graphics"
+                    },
+                    "FormatSource": {
+                        "Pass": "This",
+                        "Attachment": "Height"
+                    }
+                },
+                {
+                    "Name": "SettingsImage",
+                    "SizeSource": {
+                        "Source": {
+                            "Pass": "This",
+                            "Attachment": "Settings"
+                        }
+                    },
+                    "ImageDescriptor": {
+                        "SharedQueueMask": "Graphics"
+                    },
+                    "FormatSource": {
+                        "Pass": "This",
+                        "Attachment": "Settings"
+                    }
+                },
+                {
+                    "Name": "DepthImage",
+                    "SizeSource": {
+                        "Source": {
+                            "Pass": "This",
+                            "Attachment": "Depth"
+                        }
+                    },
+                    "ImageDescriptor": {
+                        "SharedQueueMask": "Graphics"
+                    },
+                    "FormatSource": {
+                        "Pass": "This",
+                        "Attachment": "Depth"
+                    }
+                }
+            ],
+            "Connections": [
+                {
+                    "LocalSlot": "HeightOutput",
+                    "AttachmentRef": {
+                        "Pass": "This",
+                        "Attachment": "HeightImage"
+                    }
+                },
+                {
+                    "LocalSlot": "SettingsOutput",
+                    "AttachmentRef": {
+                        "Pass": "This",
+                        "Attachment": "SettingsImage"
+                    }
+                },
+                {
+                    "LocalSlot": "DepthOutput",
+                    "AttachmentRef": {
+                        "Pass": "This",
+                        "Attachment": "DepthImage"
+                    }
+                }
+            ],
+            "PassData": {
+                "$type": "FullscreenTrianglePassData",
+                "ShaderAsset": {
+                    "FilePath": "Shaders/ScreenSpaceDisplacement/SsdResolve.shader"
+                }
+            },
+            "FallbackConnections": [
+                {
+                    "Input": "Height",
+                    "Output": "HeightOutput"
+                },
+                {
+                    "Input": "Settings",
+                    "Output": "SettingsOutput"
+                },
+                {
+                    "Input": "Depth",
+                    "Output": "DepthOutput"
+                }
+            ]
+        }
+    }
+}

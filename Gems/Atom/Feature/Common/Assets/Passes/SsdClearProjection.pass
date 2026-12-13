@@ -1,0 +1,62 @@
+{
+    "Type": "JsonSerialization",
+    "Version": 1,
+    "ClassName": "PassAsset",
+    "ClassData": {
+        "PassTemplate": {
+            "Name": "SsdClearProjectionTemplate",
+            "PassClass": "ComputePass",
+            "Slots": [
+                {
+                    "Name": "Size",
+                    "SlotType": "Input",
+                    "ScopeAttachmentUsage": "Shader",
+                    "ShaderInputName": "NoBind",
+                    "ImageViewDesc": { "AspectFlags": [ "Depth" ] }
+                },
+                {
+                    "Name": "Seeds",
+                    "SlotType": "Output",
+                    "ScopeAttachmentUsage": "Shader",
+                    "ShaderInputName": "m_seeds"
+                }
+            ],
+            "ImageAttachments": [
+                {
+                    "Name": "SeedImage",
+                    "SizeSource": {
+                        "Source": {
+                            "Pass": "This",
+                            "Attachment": "Size"
+                        },
+                        "Multipliers": {
+                            "WidthMultiplier": 0.5,
+                            "HeightMultiplier": 0.5
+                        }
+                    },
+                    "ImageDescriptor": {
+                        "SharedQueueMask": "Graphics",
+                        "Format": "R32_UINT"
+                    }
+                }
+            ],
+            "Connections": [
+                {
+                    "LocalSlot": "Seeds",
+                    "AttachmentRef": {
+                        "Pass": "This",
+                        "Attachment": "SeedImage"
+                    }
+                }
+            ],
+            "PassData": {
+                "$type": "ComputePassData",
+                "ShaderAsset": {
+                    "FilePath": "Shaders/ScreenSpaceDisplacement/SsdClearProjection.shader"
+                },
+                "FullscreenDispatch": true,
+                "FullscreenSizeSourceSlotName": "Seeds"
+            }
+        }
+    }
+}

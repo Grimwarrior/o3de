@@ -44,6 +44,8 @@ namespace AZ
         AZ_CVAR(float, r_ssdSlopeShading, 0.6f, nullptr, AZ::ConsoleFunctorFlags::Null,
             "Screen space displacement: 0..1, relights displaced pixels by their new slope toward the main directional light, so "
             "the sides of raised features shade like geometry instead of showing stretched texture.");
+        AZ_CVAR(float, r_ssdSteepBlur, 0.0f, nullptr, AZ::ConsoleFunctorFlags::Null,
+            "Screen space displacement: optional cross-streak color filtering on steep relief, 0 (off) to 1.");
         AZ_CVAR(uint32_t, r_ssdDebug, 0, nullptr, AZ::ConsoleFunctorFlags::Null,
             "Screen space displacement debug view: 0 off, 1 tints displaced pixels by height (red up, blue down), "
             "2 shows height coverage (red) and the pixels that search for displacement (green).");
@@ -99,6 +101,7 @@ namespace AZ
                     m_shaderResourceGroup->SetImage(m_decalHeightMapIndices[i], heightMaps);
                 }
 
+                m_shaderResourceGroup->SetConstant(m_maxHeightIndex, AZStd::max(static_cast<float>(r_ssdMaxHeight), 0.001f));
                 const uint32_t enableDecals = (r_ssdDecals && decalFeatureProcessor) ? 1 : 0;
                 m_shaderResourceGroup->SetConstant(m_enableDecalsIndex, enableDecals);
             }
@@ -139,6 +142,7 @@ namespace AZ
                 m_shaderResourceGroup->SetConstant(m_shadowStepsIndex, shadowSteps);
                 m_shaderResourceGroup->SetConstant(m_shadowSoftnessIndex, shadowSoftness);
                 m_shaderResourceGroup->SetConstant(m_samplesIndex, samples);
+                m_shaderResourceGroup->SetConstant(m_steepBlurIndex, AZStd::clamp(static_cast<float>(r_ssdSteepBlur), 0.0f, 1.0f));
                 m_shaderResourceGroup->SetConstant(m_slopeShadingIndex, slopeShading);
                 m_shaderResourceGroup->SetConstant(m_debugModeIndex, debugMode);
             }

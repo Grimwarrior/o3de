@@ -60,27 +60,41 @@
                     ]
                 },
                 {
-                    "Name": "HeightResolvePass",
-                    "TemplateName": "MSAAResolveColorTemplate",
+                    "Name": "ResolvePass",
+                    "TemplateName": "SsdResolveTemplate",
                     "Connections": [
                         {
-                            "LocalSlot": "Input",
+                            "LocalSlot": "Height",
                             "AttachmentRef": {
                                 "Pass": "HeightPass",
                                 "Attachment": "HeightOutput"
+                            }
+                        },
+                        {
+                            "LocalSlot": "Settings",
+                            "AttachmentRef": {
+                                "Pass": "HeightPass",
+                                "Attachment": "SettingsOutput"
+                            }
+                        },
+                        {
+                            "LocalSlot": "Depth",
+                            "AttachmentRef": {
+                                "Pass": "Parent",
+                                "Attachment": "DepthMSAA"
                             }
                         }
                     ]
                 },
                 {
-                    "Name": "SettingsResolvePass",
-                    "TemplateName": "MSAAResolveColorTemplate",
+                    "Name": "ClearProjection",
+                    "TemplateName": "SsdClearProjectionTemplate",
                     "Connections": [
                         {
-                            "LocalSlot": "Input",
+                            "LocalSlot": "Size",
                             "AttachmentRef": {
-                                "Pass": "HeightPass",
-                                "Attachment": "SettingsOutput"
+                                "Pass": "Parent",
+                                "Attachment": "Depth"
                             }
                         }
                     ]
@@ -92,15 +106,29 @@
                         {
                             "LocalSlot": "Height",
                             "AttachmentRef": {
-                                "Pass": "HeightResolvePass",
-                                "Attachment": "Output"
+                                "Pass": "ResolvePass",
+                                "Attachment": "HeightOutput"
                             }
                         },
                         {
                             "LocalSlot": "Depth",
                             "AttachmentRef": {
+                                "Pass": "ResolvePass",
+                                "Attachment": "DepthOutput"
+                            }
+                        },
+                        {
+                            "LocalSlot": "SceneDepth",
+                            "AttachmentRef": {
                                 "Pass": "Parent",
                                 "Attachment": "Depth"
+                            }
+                        },
+                        {
+                            "LocalSlot": "Seeds",
+                            "AttachmentRef": {
+                                "Pass": "ClearProjection",
+                                "Attachment": "Seeds"
                             }
                         }
                     ]
@@ -126,8 +154,8 @@
                         {
                             "LocalSlot": "Settings",
                             "AttachmentRef": {
-                                "Pass": "SettingsResolvePass",
-                                "Attachment": "Output"
+                                "Pass": "ResolvePass",
+                                "Attachment": "SettingsOutput"
                             }
                         },
                         {
@@ -145,9 +173,13 @@
                             }
                         },
                         {
+                            "LocalSlot": "Seeds",
+                            "AttachmentRef": { "Pass": "FinalizePass", "Attachment": "Seeds" }
+                        },
+                        {
                             "LocalSlot": "DepthStencil",
                             "AttachmentRef": {
-                                "Pass": "FinalizePass",
+                                "Pass": "Parent",
                                 "Attachment": "Depth"
                             }
                         }

@@ -265,6 +265,14 @@
                 "Path": "Passes/SsdHeight.pass"
             },
             {
+                "Name": "SsdResolveTemplate",
+                "Path": "Passes/SsdResolve.pass"
+            },
+            {
+                "Name": "SsdClearProjectionTemplate",
+                "Path": "Passes/SsdClearProjection.pass"
+            },
+            {
                 "Name": "SsdHeightFinalizeTemplate",
                 "Path": "Passes/SsdHeightFinalize.pass"
             },

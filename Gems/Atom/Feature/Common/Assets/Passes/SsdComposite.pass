@@ -10,6 +10,12 @@
             "PassClass": "SsdCompositePass",
             "Slots": [
                 {
+                    "Name": "Seeds",
+                    "SlotType": "Input",
+                    "ScopeAttachmentUsage": "Shader",
+                    "ShaderInputName": "m_seeds"
+                },
+                {
                     "Name": "ColorInput",
                     "SlotType": "Input",
                     "ShaderInputName": "m_color",

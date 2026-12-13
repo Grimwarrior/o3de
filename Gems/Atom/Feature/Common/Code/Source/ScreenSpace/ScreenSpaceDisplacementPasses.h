@@ -60,6 +60,7 @@ namespace AZ
             explicit SsdHeightFinalizePass(const RPI::PassDescriptor& descriptor);
 
             AZStd::vector<RHI::ShaderInputNameIndex> m_decalHeightMapIndices;
+            RHI::ShaderInputNameIndex m_maxHeightIndex = "m_maxHeight";
             RHI::ShaderInputNameIndex m_enableDecalsIndex = "m_enableDecals";
         };
 
@@ -90,6 +91,7 @@ namespace AZ
             RHI::ShaderInputNameIndex m_shadowSoftnessIndex = "m_shadowSoftness";
             RHI::ShaderInputNameIndex m_debugModeIndex = "m_debugMode";
             RHI::ShaderInputNameIndex m_samplesIndex = "m_samples";
+            RHI::ShaderInputNameIndex m_steepBlurIndex = "m_steepBlur";
             RHI::ShaderInputNameIndex m_slopeShadingIndex = "m_slopeShading";
         };
     } // namespace Render

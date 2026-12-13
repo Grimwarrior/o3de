@@ -112,6 +112,8 @@ set(FILES
     Passes/ScreenSpaceDisplacementParent.pass
     Passes/SsdComposite.pass
     Passes/SsdHeight.pass
+    Passes/SsdResolve.pass
+    Passes/SsdClearProjection.pass
     Passes/SsdHeightFinalize.pass
     Passes/Depth.pass
     Passes/DepthCheckerboard.pass
@@ -694,7 +696,11 @@ set(FILES
     Shaders/SceneMaterialSrg.shader
     Shaders/ScreenSpaceDisplacement/SsdComposite.azsl
     Shaders/ScreenSpaceDisplacement/SsdComposite.shader
+    Shaders/ScreenSpaceDisplacement/SsdResolve.azsl
+    Shaders/ScreenSpaceDisplacement/SsdClearProjection.azsl
     Shaders/ScreenSpaceDisplacement/SsdHeightFinalize.azsl
+    Shaders/ScreenSpaceDisplacement/SsdResolve.shader
+    Shaders/ScreenSpaceDisplacement/SsdClearProjection.shader
     Shaders/ScreenSpaceDisplacement/SsdHeightFinalize.shader
     Shaders/ScreenSpace/DeferredFog.azsl
     Shaders/ScreenSpace/DeferredFog.shader

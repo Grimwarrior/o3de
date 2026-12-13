@@ -30,7 +30,10 @@ ShaderResourceGroup PassSrg : SRG_PerPass
 {
     RWTexture2D<float4> m_height;
     Texture2D<float2> m_depth;
-    RWTexture2D<float> m_depthCopy;
+    Texture2D<float> m_sceneDepth;
+    RWTexture2D<float2> m_depthCopy; // x: coherent SSD source; y: original depth for destination visibility and passthrough
+    RWTexture2D<uint> m_seeds;
+    float m_maxHeight;
     RWTexture2D<float> m_tileMax;
 
     // Packed decal height maps, one per decal texture array (Decal::m_textureArrayIndex); bound from C++.
@@ -144,6 +147,23 @@ groupshared float gs_maxHeight[TILE_PIXELS];
 groupshared uint gs_decalCount;
 groupshared uint gs_decals[MAX_TILE_DECALS];
 
+// Each source pixel registers the bounds of its projected texel in destination cells.
+// Neighboring lanes estimate its footprint only on a continuous source surface.
+groupshared float2 gs_projected[TILE_PIXELS];
+groupshared float gs_sourceDepth[TILE_PIXELS];
+groupshared float3 gs_direction[TILE_PIXELS];
+
+float2 ProjectedAxis(uint index, int neighbor, float signOfStep, float2 fallback)
+{
+    const float z = gs_sourceDepth[index];
+    if (gs_sourceDepth[neighbor] <= 0.0 || abs(gs_sourceDepth[neighbor] - z) > 0.02 * z
+        || dot(gs_direction[index], gs_direction[neighbor]) < 0.9)
+    {
+        return fallback;
+    }
+    return (gs_projected[neighbor] - gs_projected[index]) * signOfStep;
+}
+
 [numthreads(TILE_SIZE, TILE_SIZE, 1)]
 void MainCS(uint3 dispatchId : SV_DispatchThreadID, uint3 groupId : SV_GroupID, uint groupIndex : SV_GroupIndex)
 {
@@ -161,25 +181,10 @@ void MainCS(uint3 dispatchId : SV_DispatchThreadID, uint3 groupId : SV_GroupID, 
 
     float4 heightData = inside ? PassSrg::m_height[pixel] : float4(0, 0, 0, 0);
 
-    // The MSAA resolve averages the cleared (all zero) samples into pixels on a displaced surface's outline: their height
-    // and encoded direction are scaled by the coverage, and a scaled octahedral code decodes to a direction tilted
-    // towards +Z, which made the outline pixels search the wrong way (slivers along the silhouette). Divide the coverage
-    // back out so they carry the average of their covered samples.
-    const bool partialCoverage = heightData.a > 0.0 && heightData.a < 1.0;
-    if (partialCoverage)
-    {
-        heightData.rgb /= heightData.a;
-        heightData.a = 1.0;
-    }
     const float4 originalHeightData = heightData;
-
     if (inside)
     {
-        PassSrg::m_depthCopy[pixel] = rawDepth;
-        if (partialCoverage)
-        {
-            PassSrg::m_height[pixel] = heightData;
-        }
+        PassSrg::m_depthCopy[pixel] = float2(rawDepth, PassSrg::m_sceneDepth.Load(int3(pixel, 0)));
     }
 
     // ---- Decals ----
@@ -344,6 +349,48 @@ void MainCS(uint3 dispatchId : SV_DispatchThreadID, uint3 groupId : SV_GroupID, 
             if (any(heightData != originalHeightData))
             {
                 PassSrg::m_height[pixel] = heightData;
+            }
+        }
+    }
+
+    const float2 center = float2(pixel) + 0.5;
+    float3 direction = float3(0, 0, 1);
+    float2 projected = center;
+    float projectedDepth = rawDepth;
+    bool valid = hasGeometry && heightData.a > 0.01;
+    if (valid)
+    {
+        direction = SsdDecodeDirection(heightData.gb);
+        const float h = clamp(heightData.r, -PassSrg::m_maxHeight, PassSrg::m_maxHeight)
+            * SsdGrazingFade(positionWS, direction, ViewSrg::m_worldPosition.xyz);
+        const float4 clipPos = mul(ViewSrg::m_viewProjectionMatrix, float4(positionWS + direction * h, 1.0));
+        const float3 ndc = clipPos.xyz / max(clipPos.w, 0.001);
+        projected = (ndc.xy * float2(0.5, -0.5) + 0.5) * dimensions;
+        projectedDepth = ndc.z;
+        valid = clipPos.w > 0.001 && ndc.z > 0.0 && ndc.z <= 1.0
+            && length(projected - center) <= SsdSearchRadius(dimensions.y);
+    }
+    gs_projected[groupIndex] = projected;
+    gs_sourceDepth[groupIndex] = valid ? rawDepth : 0.0;
+    gs_direction[groupIndex] = direction;
+    GroupMemoryBarrierWithGroupSync();
+
+    if (valid && length(projected - center) > 0.25)
+    {
+        const int sx = groupIndex % TILE_SIZE < TILE_SIZE - 1 ? 1 : -1;
+        const int sy = groupIndex / TILE_SIZE < TILE_SIZE - 1 ? 1 : -1;
+        const float2 dx = ProjectedAxis(groupIndex, int(groupIndex) + sx, float(sx), float2(1, 0));
+        const float2 dy = ProjectedAxis(groupIndex, int(groupIndex) + sy * TILE_SIZE, float(sy), float2(0, 1));
+        // Bound each lane's scatter. The inverse march handles longer stretches on the source surface.
+        const float2 radius = clamp(0.5 * (abs(dx) + abs(dy)), 0.5, 4.0);
+        const int2 first = max(int2(floor((projected - radius) * 0.5)), int2(0, 0));
+        const int2 last = min(int2(floor((projected + radius) * 0.5)), (int2(dims) - 1) / 2);
+        for (int y = first.y; y <= last.y; ++y)
+        {
+            for (int x = first.x; x <= last.x; ++x)
+            {
+                const int2 cell = int2(x, y);
+                InterlockedMax(PassSrg::m_seeds[cell], SsdPackSeed(pixel, cell, projectedDepth));
             }
         }
     }

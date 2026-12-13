@@ -75,3 +75,28 @@ float4 SsdPackHeight(float height, float3 directionWS, float coverage)
 {
     return float4(height, SsdEncodeDirection(directionWS), coverage);
 }
+
+// Projected source lookup shared by the finalizer and the composite. The 10-bit signed
+// offsets cover the screen search radius (capped to leave room for the cell footprint).
+float SsdSearchRadius(float screenHeight)
+{
+    return min(screenHeight * 0.15, 504.0);
+}
+
+float SsdGrazingFade(float3 positionWS, float3 direction, float3 eye)
+{
+    return smoothstep(0.08, 0.3, abs(dot(normalize(eye - positionWS), direction)));
+}
+
+uint SsdPackSeed(int2 source, int2 cell, float reversedDepth)
+{
+    const uint2 offset = uint2(source - cell * 2 + 512);
+    // Log depth keeps ranking precision over the camera range. Full depth is tested at the hit.
+    const uint rank = 1u + uint(saturate(1.0 + log2(max(reversedDepth, 1e-12)) / 40.0) * 4094.0);
+    return (rank << 20) | (offset.y << 10) | offset.x;
+}
+
+int2 SsdSeedPixel(uint seed, int2 cell)
+{
+    return cell * 2 + int2(seed & 1023u, (seed >> 10) & 1023u) - 512;
+}
