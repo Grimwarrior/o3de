@@ -1153,10 +1153,17 @@ namespace AzToolsFramework
         {
             if (auto templateReference = FindTemplate(templateId); templateReference.has_value())
             {
+                const bool wasDirty = templateReference->get().IsDirty();
                 templateReference->get().MarkAsDirty(dirty);
                 if (dirty)
                 {
                     m_templatesWhichNeedGarbageCollection.insert(templateId);
+
+                    // Listeners refresh UI, and a change to many entities marks the same template once for each of them.
+                    if (wasDirty)
+                    {
+                        return;
+                    }
                 }
 
                 PrefabPublicNotificationBus::Broadcast(
