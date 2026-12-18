@@ -1019,6 +1019,11 @@ namespace PhysX
     {
         m_filterData = PhysX::Collision::CreateFilterData(collisionLayer, collisionGroup);
         m_pxControllerFilters.mFilterData = &m_filterData;
+
+        // The controller caches the geometry around it and can't detect a filtering change, so without this
+        // it keeps colliding with what it was already touching until it leaves the cached volume
+        PHYSX_SCENE_WRITE_LOCK(m_pxController->getScene());
+        m_pxController->invalidateCache();
     }
 
     void CharacterController::SetFilterFlags(physx::PxQueryFlags filterFlags)

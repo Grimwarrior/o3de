@@ -572,4 +572,27 @@ namespace PhysX
         AZ::Vector3 characterTranslation = characterEntity->GetTransform()->GetWorldTranslation();
         EXPECT_THAT(characterTranslation, UnitTest::IsCloseTolerance(velocity * totalTime, 0.01f));
     }
+
+    TEST_F(PhysXDefaultWorldTest, CharacterController_CollisionGroupChangedWhileTouching_StopsColliding)
+    {
+        ControllerTestBasis basis(m_testSceneHandle);
+        const AZ::EntityId characterId = basis.m_controllerEntity->GetId();
+
+        AZStd::string collisionGroupName;
+        Physics::CollisionRequestBus::BroadcastResult(collisionGroupName,
+            &Physics::CollisionRequests::GetCollisionGroupName, AzPhysics::CollisionGroup::None);
+
+        // Push down into the floor, so the controller has it in its geometry cache
+        const AZ::Vector3 velocity = AZ::Vector3::CreateAxisZ(-1.0f);
+        basis.Update(velocity, 30);
+        const float standingHeight = basis.m_controllerEntity->GetTransform()->GetWorldTranslation().GetZ();
+        ASSERT_GT(standingHeight, -0.1f);
+
+        Physics::CollisionFilteringRequestBus::Event(
+            characterId, &Physics::CollisionFilteringRequests::SetCollisionGroup, collisionGroupName, AZ::Crc32());
+        basis.Update(velocity, 30);
+
+        const float expectedHeight = standingHeight - 30 * basis.m_timeStep;
+        EXPECT_NEAR(basis.m_controllerEntity->GetTransform()->GetWorldTranslation().GetZ(), expectedHeight, 0.05f);
+    }
 } // namespace PhysX
