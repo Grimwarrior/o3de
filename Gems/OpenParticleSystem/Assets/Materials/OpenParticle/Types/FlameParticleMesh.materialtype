@@ -1,0 +1,309 @@
+{
+    "description": "Unlit realistic flame ribbon for particle meshes: grows along the mesh's curve, twists, rises and burns away. The particle colour's alpha is its age (linear 0 to 1) and its red a random number per particle.",
+    "version": 1,
+    "propertyLayout": {
+        "groups": [
+            {
+                "name": "flame",
+                "displayName": "Flame",
+                "description": "Shape, colour and motion."
+            }
+        ],
+        "properties": {
+            "flame": [
+                {
+                    "name": "noiseMap",
+                    "displayName": "Noise Map",
+                    "description": "Greyscale tiling noise with an even spread of values. Shapes the licks and streaks.",
+                    "type": "Image",
+                    "defaultValue": "Textures/OpenParticle/SlashBlank_basecolora.png",
+                    "connection": {
+                        "type": "ShaderInput",
+                        "name": "m_noiseMap"
+                    }
+                },
+                {
+                    "name": "hotColor",
+                    "displayName": "Hot Color",
+                    "description": "Hottest streaks and the root.",
+                    "type": "Color",
+                    "defaultValue": [
+                        6.0,
+                        2.5,
+                        0.12
+                    ],
+                    "connection": {
+                        "type": "ShaderInput",
+                        "name": "m_hotColor"
+                    }
+                },
+                {
+                    "name": "midColor",
+                    "displayName": "Mid Color",
+                    "description": "Flame.",
+                    "type": "Color",
+                    "defaultValue": [
+                        2.8,
+                        0.3,
+                        0.0
+                    ],
+                    "connection": {
+                        "type": "ShaderInput",
+                        "name": "m_midColor"
+                    }
+                },
+                {
+                    "name": "bodyColor",
+                    "displayName": "Body Color",
+                    "description": "Cooling flame.",
+                    "type": "Color",
+                    "defaultValue": [
+                        0.6,
+                        0.008,
+                        0.0
+                    ],
+                    "connection": {
+                        "type": "ShaderInput",
+                        "name": "m_bodyColor"
+                    }
+                },
+                {
+                    "name": "rimColor",
+                    "displayName": "Rim Color",
+                    "description": "Sooty edge and dying tip.",
+                    "type": "Color",
+                    "defaultValue": [
+                        0.05,
+                        0.003,
+                        0.001
+                    ],
+                    "connection": {
+                        "type": "ShaderInput",
+                        "name": "m_rimColor"
+                    }
+                },
+                {
+                    "name": "glowColor",
+                    "displayName": "Glow Color",
+                    "description": "Light in the air around the flame.",
+                    "type": "Color",
+                    "defaultValue": [
+                        1.0,
+                        0.06,
+                        0.0
+                    ],
+                    "connection": {
+                        "type": "ShaderInput",
+                        "name": "m_glowColor"
+                    }
+                },
+                {
+                    "name": "brightness",
+                    "displayName": "Brightness",
+                    "description": "Multiplies every colour.",
+                    "type": "Float",
+                    "defaultValue": 1.0,
+                    "connection": {
+                        "type": "ShaderInput",
+                        "name": "m_brightness"
+                    },
+                    "min": 0.0,
+                    "max": 20.0
+                },
+                {
+                    "name": "heat",
+                    "displayName": "Heat",
+                    "description": "Shifts the whole flame hotter or cooler.",
+                    "type": "Float",
+                    "defaultValue": -0.07,
+                    "connection": {
+                        "type": "ShaderInput",
+                        "name": "m_heat"
+                    },
+                    "min": -1.0,
+                    "max": 1.0
+                },
+                {
+                    "name": "glow",
+                    "displayName": "Glow",
+                    "description": "Strength of the glow.",
+                    "type": "Float",
+                    "defaultValue": 0.05,
+                    "connection": {
+                        "type": "ShaderInput",
+                        "name": "m_glow"
+                    },
+                    "min": 0.0,
+                    "max": 2.0
+                },
+                {
+                    "name": "opacity",
+                    "displayName": "Opacity",
+                    "description": "Overall opacity.",
+                    "type": "Float",
+                    "defaultValue": 1.0,
+                    "connection": {
+                        "type": "ShaderInput",
+                        "name": "m_opacity"
+                    },
+                    "min": 0.0,
+                    "max": 1.0
+                },
+                {
+                    "name": "width",
+                    "displayName": "Width",
+                    "description": "Half the width of the flame, in mesh units.",
+                    "type": "Float",
+                    "defaultValue": 0.074,
+                    "connection": {
+                        "type": "ShaderInput",
+                        "name": "m_width"
+                    },
+                    "min": 0.0,
+                    "max": 0.1
+                },
+                {
+                    "name": "riseSpeed",
+                    "displayName": "Rise Speed",
+                    "description": "How fast the pattern climbs, in ribbon lengths per second.",
+                    "type": "Float",
+                    "defaultValue": 0.55,
+                    "connection": {
+                        "type": "ShaderInput",
+                        "name": "m_riseSpeed"
+                    },
+                    "min": -5.0,
+                    "max": 5.0
+                },
+                {
+                    "name": "twist",
+                    "displayName": "Twist",
+                    "description": "Turns of the ribbon from root to tip.",
+                    "type": "Float",
+                    "defaultValue": 1.05,
+                    "connection": {
+                        "type": "ShaderInput",
+                        "name": "m_twist"
+                    },
+                    "min": -5.0,
+                    "max": 5.0
+                },
+                {
+                    "name": "raggedness",
+                    "displayName": "Raggedness",
+                    "description": "How strongly the noise tears the flame.",
+                    "type": "Float",
+                    "defaultValue": 1.0,
+                    "connection": {
+                        "type": "ShaderInput",
+                        "name": "m_raggedness"
+                    },
+                    "min": 0.0,
+                    "max": 4.0
+                },
+                {
+                    "name": "growTime",
+                    "displayName": "Grow Time",
+                    "description": "Share of the particle's life over which the ribbon reaches its tip.",
+                    "type": "Float",
+                    "defaultValue": 0.42,
+                    "connection": {
+                        "type": "ShaderInput",
+                        "name": "m_growTime"
+                    },
+                    "min": 0.0,
+                    "max": 1.0
+                },
+                {
+                    "name": "erodeStart",
+                    "displayName": "Erode Start",
+                    "description": "Share of the particle's life at which it starts burning away.",
+                    "type": "Float",
+                    "defaultValue": 0.5,
+                    "connection": {
+                        "type": "ShaderInput",
+                        "name": "m_erodeStart"
+                    },
+                    "min": 0.0,
+                    "max": 1.0
+                },
+                {
+                    "name": "sway",
+                    "displayName": "Sway",
+                    "description": "Size of the slow wave from root to tip, in mesh units.",
+                    "type": "Float",
+                    "defaultValue": 0.05,
+                    "connection": {
+                        "type": "ShaderInput",
+                        "name": "m_sway"
+                    },
+                    "min": 0.0,
+                    "max": 1.0
+                },
+                {
+                    "name": "swaySpeed",
+                    "displayName": "Sway Speed",
+                    "description": "Waves per second.",
+                    "type": "Float",
+                    "defaultValue": 0.4,
+                    "connection": {
+                        "type": "ShaderInput",
+                        "name": "m_swaySpeed"
+                    },
+                    "min": -5.0,
+                    "max": 5.0
+                },
+                {
+                    "name": "outwardAxis",
+                    "displayName": "Outward Axis",
+                    "description": "The emitter's local axis that points away from the body.",
+                    "type": "Vector3",
+                    "defaultValue": [
+                        1.0,
+                        0.0,
+                        0.0
+                    ],
+                    "connection": {
+                        "type": "ShaderInput",
+                        "name": "m_outwardAxis"
+                    }
+                },
+                {
+                    "name": "upAxis",
+                    "displayName": "Up Axis",
+                    "description": "The emitter's local axis along which the flame rises.",
+                    "type": "Vector3",
+                    "defaultValue": [
+                        0.0,
+                        0.0,
+                        1.0
+                    ],
+                    "connection": {
+                        "type": "ShaderInput",
+                        "name": "m_upAxis"
+                    }
+                },
+                {
+                    "name": "upright",
+                    "displayName": "Upright",
+                    "description": "0: the flame turns with the emitter. 1: it always rises along the world's up, whatever the emitter's rotation.",
+                    "type": "Float",
+                    "defaultValue": 0.0,
+                    "connection": {
+                        "type": "ShaderInput",
+                        "name": "m_upright"
+                    },
+                    "min": 0.0,
+                    "max": 1.0
+                }
+            ]
+        }
+    },
+    "shaders": [
+        {
+            "file": "Shaders/OpenParticle/FlameRibbon.shader",
+            "tag": "FlameRibbonForward"
+        }
+    ],
+    "functors": []
+}

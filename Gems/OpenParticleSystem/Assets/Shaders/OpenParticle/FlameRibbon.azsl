@@ -1,0 +1,200 @@
+/*
+ * Copyright (c) Contributors to the Open 3D Engine Project.
+ * For complete copyright and license terms please see the LICENSE at the root of this distribution.
+ *
+ * SPDX-License-Identifier: Apache-2.0 OR MIT
+ *
+ */
+
+// Realistic fire on a ribbon for mesh particles: streaks of heat running along it, soft torn edges and charred, sooty shreds. It starts
+// small, grows along its curve, then lets go of its root and burns away.
+//
+// The mesh only carries the curve: every vertex sits on it, NORMAL is the curve's direction, uv.x runs from root (0) to tip (1) and
+// uv.y across (0..1). Its x points away from the body and its z up; the material says which of the emitter's axes those are, and
+// whether the flame turns with the emitter or stands up in the world. The shader turns the width to the camera, so the ribbon is
+// never seen as a hairline. The particle's spawn rotation turns the curve in those axes, so about z it changes the flame's heading.
+// The particle colour's alpha is read as its age (a linear 0 -> 1 curve) and its red as a random number that stays the same for life.
+
+#include <Atom/Features/SrgSemantics.azsli>
+
+#include <scenesrg_all.srgi>
+#include <viewsrg_all.srgi>
+#include <Atom/Features/PBR/DefaultObjectSrg.azsli>
+#include "ParticleMeshStructuredBuffer.azsli"
+
+#include <Atom/Features/InstancedTransforms.azsli>
+
+ShaderResourceGroup MaterialSrg : SRG_PerMaterial
+{
+    Texture2D m_noiseMap;
+    float3 m_hotColor;
+    float3 m_midColor;
+    float3 m_bodyColor;
+    float3 m_rimColor;
+    float3 m_glowColor;
+    float m_brightness;
+    float m_heat;
+    float m_glow;
+    float m_opacity;
+    float m_width;
+    float m_riseSpeed;
+    float m_twist;
+    float m_raggedness;
+    float m_growTime;
+    float m_erodeStart;
+    float m_sway;
+    float m_swaySpeed;
+    float3 m_outwardAxis;
+    float3 m_upAxis;
+    float m_upright;
+
+    Sampler m_sampler
+    {
+        MinFilter = Linear;
+        MagFilter = Linear;
+        MipFilter = Linear;
+        AddressU = Wrap;
+        AddressV = Wrap;
+        AddressW = Wrap;
+    };
+}
+
+// half the width of the drawn strip in mesh units; the flame stays inside it
+static const float StripHalfWidth = 0.13;
+static const float CurveLength = 1.1;
+static const float Tau = 6.2832;
+
+struct VSInput
+{
+    float3 m_position : POSITION;
+    float3 m_normal : NORMAL;
+    float2 m_uv : UV0;
+    uint m_instanceId : SV_InstanceID;
+};
+
+struct VSOutput
+{
+    float4 m_position : SV_Position;
+    // u along the ribbon, distance from its centre line in mesh units
+    float2 m_uv : UV0;
+    nointerpolation float2 m_ageAndSeed : UV1;
+};
+
+float BurnAmount(float age)
+{
+    return saturate((age - MaterialSrg::m_erodeStart) / max(1.0 - MaterialSrg::m_erodeStart, 0.001));
+}
+
+VSOutput MainVS(VSInput IN)
+{
+    VSOutput OUT;
+    ParticleMeshInstanceData instanceData = LoadInstanceData(IN.m_instanceId);
+    float4x4 objectToWorld = GetObjectToWorldMatrix(IN.m_instanceId);
+    float age = instanceData.m_color.a;
+    float seed = instanceData.m_color.r;
+    float u = IN.m_uv.x;
+
+    // where the flame starts, which way is away from the body and which way it rises
+    float3 outward = mul(objectToWorld, float4(MaterialSrg::m_outwardAxis, 0.0)).xyz;
+    float scale = length(outward) / max(length(MaterialSrg::m_outwardAxis), 0.001) * instanceData.m_scale.x;
+    float3 up = mul(objectToWorld, float4(MaterialSrg::m_upAxis, 0.0)).xyz;
+    up = normalize(lerp(normalize(up), float3(0.0, 0.0, 1.0), MaterialSrg::m_upright) + float3(0.0, 0.0, 0.0001));
+    // square to the up axis, with a fallback for when both point the same way
+    outward = normalize(outward - up * dot(outward, up) + float3(0.0001, 0.0, 0.0));
+    float3 sideways = cross(up, outward);
+    float3 origin = mul(objectToWorld, float4(0.0, 0.0, 0.0, 1.0)).xyz + instanceData.m_offset.xyz;
+
+    // a slow wave from root to tip, still at the root so the flame stays attached
+    float phase = seed * Tau;
+    float phaseX = Tau * (u * 0.9 - SceneSrg::m_time * MaterialSrg::m_swaySpeed) + phase;
+    float phaseY = Tau * (u * 0.8 - SceneSrg::m_time * MaterialSrg::m_swaySpeed * 0.9) + phase;
+    float3 position = IN.m_position;
+    position.x += MaterialSrg::m_sway * u * sin(phaseX);
+    position.y += MaterialSrg::m_sway * u * cos(phaseY);
+    float3 tangent = IN.m_normal * CurveLength;
+    tangent.x += MaterialSrg::m_sway * (sin(phaseX) + u * Tau * 0.9 * cos(phaseX));
+    tangent.y += MaterialSrg::m_sway * (cos(phaseY) - u * Tau * 0.8 * sin(phaseY));
+    float3x3 spawnRotation = AxisRadianToMatrix(instanceData.m_initRotation);
+    position = mul(spawnRotation, position);
+    tangent = mul(spawnRotation, tangent);
+    // what is left of an old flame lifts off
+    position.z += 0.12 * BurnAmount(age);
+
+    float3 worldPosition = origin + scale * (outward * position.x + sideways * position.y + up * position.z);
+    float3 worldTangent = outward * tangent.x + sideways * tangent.y + up * tangent.z;
+    float3 across = cross(worldTangent, ViewSrg::m_worldPosition.xyz - worldPosition);
+    across /= max(length(across), 0.0001);
+    float offset = (IN.m_uv.y * 2.0 - 1.0) * StripHalfWidth;
+    worldPosition += across * offset * scale;
+
+    OUT.m_position = mul(ViewSrg::m_viewProjectionMatrix, float4(worldPosition, 1.0));
+    OUT.m_uv = float2(u, offset);
+    OUT.m_ageAndSeed = float2(age, seed);
+    return OUT;
+}
+
+float Noise(float2 uv)
+{
+    // one mip sharper than usual: the fire lives from its fine grain
+    return MaterialSrg::m_noiseMap.SampleBias(MaterialSrg::m_sampler, uv, -1.0).r;
+}
+
+// char, embers, flame, white heat
+float3 HeatColor(float heat)
+{
+    float3 color = lerp(MaterialSrg::m_rimColor, MaterialSrg::m_bodyColor, saturate(heat / 0.28));
+    color = lerp(color, MaterialSrg::m_midColor, saturate((heat - 0.28) / 0.4));
+    return lerp(color, MaterialSrg::m_hotColor, saturate((heat - 0.68) / 0.32));
+}
+
+struct PixelOutput
+{
+    float4 m_color : SV_Target0;
+};
+
+PixelOutput MainPS(VSOutput IN)
+{
+    PixelOutput OUT;
+    float u = IN.m_uv.x;
+    float y = IN.m_uv.y;
+    float age = IN.m_ageAndSeed.x;
+    float seed = IN.m_ageAndSeed.y;
+    float rise = (SceneSrg::m_time + seed * 37.0) * MaterialSrg::m_riseSpeed;
+
+    // grown is 0..1 along the part that exists so far; the root lets go once it burns
+    float burnAmount = BurnAmount(age);
+    float grown = u / lerp(0.25, 1.0, smoothstep(0.0, max(MaterialSrg::m_growTime, 0.001), age));
+    float tail = lerp(-0.02, 0.8, pow(burnAmount, 1.3));
+
+    // the ribbon rolls as it rises: its width follows the roll and its far side is cooler
+    float facing = cos(Tau * (u * MaterialSrg::m_twist - rise * 0.4 + seed) + 0.7 * sin(Tau * (u * 0.9 + rise * 0.25)));
+    float swell = 0.55 + 0.9 * Noise(float2(u * 0.7 - rise * 0.6 + seed * 3.0, 0.31 + seed));
+    float fullWidth = MaterialSrg::m_width * swell * smoothstep(-0.01, 0.13, grown - tail) * sqrt(max(1.0 - grown, 0.0)) * lerp(1.0, 0.8, u);
+    float width = fullWidth * (0.4 + 0.6 * abs(facing)) + 0.00001;
+
+    // licks: the whole ribbon is pushed about, then streaks run along it, faster than the shape itself
+    float licks = (Noise(float2(u * 1.2 - rise * 0.9 + seed, y * 1.6 + seed * 0.7)) - 0.5) * 0.055 * smoothstep(0.0, 0.4, u)
+        + (Noise(float2(u * 3.1 - rise * 1.7, y * 4.0 + seed)) - 0.5) * 0.018;
+    float across = y + licks * MaterialSrg::m_raggedness;
+    float streaks = 0.62 * Noise(float2(u - rise + seed, across * 4.2 + u * 0.35 + seed * 0.3))
+        + 0.38 * Noise(float2(u * 2.7 - rise * 1.9, across * 11.0 + seed * 0.6));
+
+    float density = 1.0 - pow(abs(across / width), 1.6)
+        + (streaks - 0.5) * 1.5 * MaterialSrg::m_raggedness * lerp(0.7, 1.5, saturate(grown)) - 0.12
+        - burnAmount * (1.15 - 0.35 * grown) * (1.25 - streaks);
+    float margin = saturate((StripHalfWidth - abs(y)) / 0.02);
+    float fade = (1.0 - smoothstep(0.92, 1.0, age)) * margin * MaterialSrg::m_opacity;
+    float cover = (grown < 1.0 ? smoothstep(0.0, 0.5, density) : 0.0) * smoothstep(0.0, 0.012, fullWidth) * 0.92 * fade;
+
+    // hottest at the root and in the thick of the streaks, sooty at the edges, the tip and wherever it dies
+    float heat = 0.16 + 0.62 * density + 0.75 * (streaks - 0.5) + 0.22 * smoothstep(0.35, 0.0, grown - max(tail, 0.0)) - 0.3 * grown
+        - 0.12 * max(-facing, 0.0) - 0.25 * burnAmount + MaterialSrg::m_heat;
+
+    // light in the air around it, added without covering what is behind
+    float glow = exp(-y * y / 0.0025) * saturate(fullWidth / 0.04) * (1.0 - burnAmount) * MaterialSrg::m_glow * fade;
+    clip(max(cover, glow) - 0.002);
+
+    // colours are already multiplied by their alpha
+    OUT.m_color = float4((HeatColor(saturate(heat)) * cover + MaterialSrg::m_glowColor * glow) * MaterialSrg::m_brightness, cover);
+    return OUT;
+}
