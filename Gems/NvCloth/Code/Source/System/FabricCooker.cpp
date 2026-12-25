@@ -6,7 +6,9 @@
  *
  */
 
+#include <AzCore/Console/IConsole.h>
 #include <AzCore/Debug/Profiler.h>
+#include <AzCore/std/smart_ptr/make_shared.h>
 #include <AzCore/std/smart_ptr/unique_ptr.h>
 #include <AzCore/std/containers/map.h>
 #include <AzCore/std/containers/set.h>
@@ -19,6 +21,9 @@
 
 namespace NvCloth
 {
+    AZ_CVAR(uint32_t, cloth_FabricCacheSizeKB, 32 * 1024, nullptr, AZ::ConsoleFunctorFlags::Null,
+        "Memory budget in KB to keep cooked fabrics, so cloths with identical meshes are cooked only once. Use 0 to cook every time.");
+
     namespace Internal
     {
         FabricId ComputeFabricId(
@@ -299,6 +304,129 @@ namespace NvCloth
         }
     }
 
+    FabricCookedDataCache::CookedDataPtr FabricCookedDataCache::Find(
+        const AZStd::vector<SimParticleFormat>& particles,
+        const AZStd::vector<SimIndexType>& indices,
+        const AZ::Vector3& fabricGravity,
+        bool useGeodesicTether)
+    {
+        AZStd::scoped_lock lock(m_mutex);
+        CookedDataPtr cookedData = FindAndMarkAsUsed(particles, indices, fabricGravity, useGeodesicTether);
+        if (cookedData)
+        {
+            ++m_hitCount;
+        }
+        return cookedData;
+    }
+
+    FabricCookedDataCache::CookedDataPtr FabricCookedDataCache::FindAndMarkAsUsed(
+        const AZStd::vector<SimParticleFormat>& particles,
+        const AZStd::vector<SimIndexType>& indices,
+        const AZ::Vector3& fabricGravity,
+        bool useGeodesicTether)
+    {
+        // Bitwise comparison, the same bits always cook to the same result.
+        auto sameContent = [](const auto& lhs, const auto& rhs)
+        {
+            return lhs.size() == rhs.size() &&
+                (lhs.empty() || memcmp(lhs.data(), rhs.data(), lhs.size() * sizeof(*lhs.data())) == 0);
+        };
+
+        for (auto it = m_entries.begin(); it != m_entries.end(); ++it)
+        {
+            const FabricCookedData& cookedData = *it->m_cookedData;
+            if (cookedData.m_useGeodesicTether == useGeodesicTether &&
+                cookedData.m_gravity == fabricGravity &&
+                sameContent(cookedData.m_particles, particles) &&
+                sameContent(cookedData.m_indices, indices))
+            {
+                m_entries.splice(m_entries.begin(), m_entries, it); // Now it's the most recently used
+                return m_entries.front().m_cookedData;
+            }
+        }
+
+        return nullptr;
+    }
+
+    void FabricCookedDataCache::Add(const FabricCookedData& cookedData, size_t maxMemoryBytes)
+    {
+        const size_t memory = CalculateMemory(cookedData);
+        if (memory > maxMemoryBytes)
+        {
+            return;
+        }
+
+        auto newCookedData = AZStd::make_shared<FabricCookedData>(cookedData);
+
+        AZStd::scoped_lock lock(m_mutex);
+
+        // Another thread might have cooked and added the same fabric in the meantime.
+        if (FindAndMarkAsUsed(cookedData.m_particles, cookedData.m_indices, cookedData.m_gravity, cookedData.m_useGeodesicTether))
+        {
+            return;
+        }
+
+        EvictUntilFits(maxMemoryBytes - memory);
+        m_entries.push_front(Entry{ AZStd::move(newCookedData), memory });
+        m_memoryUsed += memory;
+    }
+
+    void FabricCookedDataCache::EvictUntilFits(size_t maxMemoryBytes)
+    {
+        while (!m_entries.empty() && m_memoryUsed > maxMemoryBytes)
+        {
+            m_memoryUsed -= m_entries.back().m_memory;
+            m_entries.pop_back();
+        }
+    }
+
+    void FabricCookedDataCache::Clear()
+    {
+        AZStd::scoped_lock lock(m_mutex);
+        m_entries.clear();
+        m_memoryUsed = 0;
+    }
+
+    size_t FabricCookedDataCache::GetCount() const
+    {
+        AZStd::scoped_lock lock(m_mutex);
+        return m_entries.size();
+    }
+
+    size_t FabricCookedDataCache::GetMemoryUsed() const
+    {
+        AZStd::scoped_lock lock(m_mutex);
+        return m_memoryUsed;
+    }
+
+    size_t FabricCookedDataCache::GetHitCount() const
+    {
+        AZStd::scoped_lock lock(m_mutex);
+        return m_hitCount;
+    }
+
+    size_t FabricCookedDataCache::CalculateMemory(const FabricCookedData& cookedData)
+    {
+        auto bufferSize = [](const auto& buffer)
+        {
+            return buffer.size() * sizeof(*buffer.data());
+        };
+
+        const FabricCookedData::InternalCookedData& internalData = cookedData.m_internalData;
+        return sizeof(FabricCookedData)
+            + bufferSize(cookedData.m_particles)
+            + bufferSize(cookedData.m_indices)
+            + bufferSize(internalData.m_phaseIndices)
+            + bufferSize(internalData.m_phaseTypes)
+            + bufferSize(internalData.m_sets)
+            + bufferSize(internalData.m_restValues)
+            + bufferSize(internalData.m_stiffnessValues)
+            + bufferSize(internalData.m_indices)
+            + bufferSize(internalData.m_anchors)
+            + bufferSize(internalData.m_tetherLengths)
+            + bufferSize(internalData.m_triangles);
+    }
+
     AZStd::optional<FabricCookedData> FabricCooker::CookFabric(
         const AZStd::vector<SimParticleFormat>& particles,
         const AZStd::vector<SimIndexType>& indices,
@@ -307,7 +435,26 @@ namespace NvCloth
     {
         AZ_PROFILE_FUNCTION(Cloth);
 
-        return Internal::Cook(particles, indices, fabricGravity, useGeodesicTether);
+        const size_t cacheMemoryBudget = static_cast<size_t>(cloth_FabricCacheSizeKB) * 1024;
+        if (cacheMemoryBudget == 0)
+        {
+            m_cookedDataCache.Clear();
+            return Internal::Cook(particles, indices, fabricGravity, useGeodesicTether);
+        }
+
+        if (FabricCookedDataCache::CookedDataPtr cachedData =
+                m_cookedDataCache.Find(particles, indices, fabricGravity, useGeodesicTether))
+        {
+            return *cachedData;
+        }
+
+        // The cache is not locked while cooking, so different fabrics can be cooked at the same time.
+        AZStd::optional<FabricCookedData> cookedData = Internal::Cook(particles, indices, fabricGravity, useGeodesicTether);
+        if (cookedData)
+        {
+            m_cookedDataCache.Add(*cookedData, cacheMemoryBudget);
+        }
+        return cookedData;
     }
 
     void FabricCooker::SimplifyMesh(

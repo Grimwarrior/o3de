@@ -14,7 +14,12 @@
 #include <UnitTestHelper.h>
 #include <TriangleInputHelper.h>
 
+#include <AzCore/std/parallel/thread.h>
+
 #include <NvCloth/IFabricCooker.h>
+#include <NvCloth/IClothSystem.h>
+#include <NvCloth/ICloth.h>
+#include <System/FabricCooker.h>
 #include <System/SystemComponent.h>
 
 namespace NvCloth
@@ -646,5 +651,237 @@ namespace UnitTest
             EXPECT_EQ(simplifiedIndices[i], remappedVertices[indices[i]]);
             EXPECT_THAT(simplifiedVertices[simplifiedIndices[i]], IsCloseTolerance(vertices[indices[i]], Tolerance));
         }
+    }
+
+    namespace
+    {
+        const NvCloth::FabricCookedDataCache& GetCookerCache()
+        {
+            auto* fabricCooker = azdynamic_cast<NvCloth::FabricCooker*>(AZ::Interface<NvCloth::IFabricCooker>::Get());
+            AZ_Assert(fabricCooker, "The registered fabric cooker is not the expected type");
+            return fabricCooker->GetCookedDataCache();
+        }
+
+        NvCloth::FabricCookedData CreateCookedDataForCache(float firstPosition)
+        {
+            NvCloth::FabricCookedData cookedData;
+            cookedData.m_id = NvCloth::FabricId(1); // Same id in all of them, it must not be used to match
+            cookedData.m_particles = {
+                NvCloth::SimParticleFormat(firstPosition, 0.0f, 0.0f, 1.0f),
+                NvCloth::SimParticleFormat(1.0f, 0.0f, 0.0f, 1.0f),
+                NvCloth::SimParticleFormat(0.0f, 1.0f, 0.0f, 1.0f)
+            };
+            cookedData.m_indices = { 0, 1, 2 };
+            cookedData.m_gravity = AZ::Vector3(0.0f, 0.0f, -9.81f);
+            cookedData.m_useGeodesicTether = true;
+            cookedData.m_internalData.m_numParticles = 3;
+            return cookedData;
+        }
+
+        NvCloth::FabricCookedDataCache::CookedDataPtr FindInCache(
+            NvCloth::FabricCookedDataCache& cache, const NvCloth::FabricCookedData& cookedData)
+        {
+            return cache.Find(cookedData.m_particles, cookedData.m_indices, cookedData.m_gravity, cookedData.m_useGeodesicTether);
+        }
+    } // namespace
+
+    TEST(NvClothSystem, FabricCookedDataCache_FindWithSameInputs_ReturnsStoredData)
+    {
+        NvCloth::FabricCookedDataCache cache;
+        const NvCloth::FabricCookedData cookedData = CreateCookedDataForCache(0.0f);
+        EXPECT_EQ(FindInCache(cache, cookedData), nullptr);
+
+        cache.Add(cookedData, 1024 * 1024);
+        cache.Add(cookedData, 1024 * 1024); // Adding the same inputs again doesn't duplicate the entry
+
+        EXPECT_EQ(cache.GetCount(), 1);
+        EXPECT_EQ(cache.GetMemoryUsed(), NvCloth::FabricCookedDataCache::CalculateMemory(cookedData));
+        const auto found = FindInCache(cache, cookedData);
+        ASSERT_NE(found, nullptr);
+        ExpectEq(*found, cookedData);
+
+        cache.Clear();
+        EXPECT_EQ(cache.GetCount(), 0);
+        EXPECT_EQ(cache.GetMemoryUsed(), 0);
+        EXPECT_EQ(FindInCache(cache, cookedData), nullptr);
+    }
+
+    TEST(NvClothSystem, FabricCookedDataCache_FindWithAnyInputDifferent_ReturnsNothing)
+    {
+        NvCloth::FabricCookedDataCache cache;
+        const NvCloth::FabricCookedData cookedData = CreateCookedDataForCache(0.0f);
+        cache.Add(cookedData, 1024 * 1024);
+
+        NvCloth::FabricCookedData differentPosition = cookedData;
+        differentPosition.m_particles[2].SetY(1.0f + AZ::Constants::FloatEpsilon); // Smallest change possible
+        EXPECT_EQ(FindInCache(cache, differentPosition), nullptr);
+
+        NvCloth::FabricCookedData differentInverseMass = cookedData;
+        differentInverseMass.m_particles[1].SetW(0.0f);
+        EXPECT_EQ(FindInCache(cache, differentInverseMass), nullptr);
+
+        NvCloth::FabricCookedData differentIndices = cookedData;
+        differentIndices.m_indices = { 0, 2, 1 };
+        EXPECT_EQ(FindInCache(cache, differentIndices), nullptr);
+
+        NvCloth::FabricCookedData moreParticles = cookedData;
+        moreParticles.m_particles.push_back(NvCloth::SimParticleFormat::CreateZero());
+        EXPECT_EQ(FindInCache(cache, moreParticles), nullptr);
+
+        NvCloth::FabricCookedData differentGravity = cookedData;
+        differentGravity.m_gravity.SetZ(-9.8f);
+        EXPECT_EQ(FindInCache(cache, differentGravity), nullptr);
+
+        NvCloth::FabricCookedData differentTether = cookedData;
+        differentTether.m_useGeodesicTether = false;
+        EXPECT_EQ(FindInCache(cache, differentTether), nullptr);
+
+        EXPECT_NE(FindInCache(cache, cookedData), nullptr);
+    }
+
+    TEST(NvClothSystem, FabricCookedDataCache_AddOverBudget_DropsLeastRecentlyUsed)
+    {
+        const NvCloth::FabricCookedData cookedDataA = CreateCookedDataForCache(0.1f);
+        const NvCloth::FabricCookedData cookedDataB = CreateCookedDataForCache(0.2f);
+        const NvCloth::FabricCookedData cookedDataC = CreateCookedDataForCache(0.3f);
+        const size_t entryMemory = NvCloth::FabricCookedDataCache::CalculateMemory(cookedDataA);
+        const size_t budget = 2 * entryMemory;
+
+        NvCloth::FabricCookedDataCache cache;
+        cache.Add(cookedDataA, budget);
+        cache.Add(cookedDataB, budget);
+        const auto heldA = FindInCache(cache, cookedDataA); // A is now more recently used than B
+        ASSERT_NE(heldA, nullptr);
+        cache.Add(cookedDataC, budget);
+
+        EXPECT_EQ(cache.GetCount(), 2);
+        EXPECT_EQ(cache.GetMemoryUsed(), budget);
+        EXPECT_NE(FindInCache(cache, cookedDataA), nullptr);
+        EXPECT_EQ(FindInCache(cache, cookedDataB), nullptr);
+        EXPECT_NE(FindInCache(cache, cookedDataC), nullptr);
+
+        // Something larger than the budget is not stored and doesn't drop the others
+        cache.Add(cookedDataB, entryMemory - 1);
+        EXPECT_EQ(cache.GetCount(), 2);
+
+        // Data already returned stays valid after it's dropped from the cache
+        cache.Clear();
+        ExpectEq(*heldA, cookedDataA);
+    }
+
+    TEST(NvClothSystem, FactoryCooker_CookFabricTwiceWithSameMesh_ReusesCookedData)
+    {
+        const TriangleInput plane = CreatePlane(1.37f, 2.11f, 7, 6);
+        auto* fabricCooker = AZ::Interface<NvCloth::IFabricCooker>::Get();
+        const NvCloth::FabricCookedDataCache& cache = GetCookerCache();
+        const size_t initialHits = cache.GetHitCount();
+
+        const auto cookedData1 = fabricCooker->CookFabric(plane.m_vertices, plane.m_indices);
+        EXPECT_EQ(cache.GetHitCount(), initialHits);
+        const auto cookedData2 = fabricCooker->CookFabric(plane.m_vertices, plane.m_indices);
+        EXPECT_EQ(cache.GetHitCount(), initialHits + 1);
+
+        ASSERT_TRUE(cookedData1.has_value());
+        ASSERT_TRUE(cookedData2.has_value());
+        EXPECT_EQ(cookedData1->m_id, cookedData2->m_id);
+        ExpectEq(*cookedData1, *cookedData2);
+    }
+
+    TEST(NvClothSystem, FactoryCooker_CookFabricWithModifiedMesh_CooksAgain)
+    {
+        const TriangleInput plane = CreatePlane(1.59f, 2.23f, 7, 6);
+        AZStd::vector<NvCloth::SimParticleFormat> modifiedVertices = plane.m_vertices;
+        modifiedVertices.back().SetW(0.0f); // Only one particle that could move is now static
+        auto* fabricCooker = AZ::Interface<NvCloth::IFabricCooker>::Get();
+        const NvCloth::FabricCookedDataCache& cache = GetCookerCache();
+        const size_t initialHits = cache.GetHitCount();
+
+        const auto cookedData = fabricCooker->CookFabric(plane.m_vertices, plane.m_indices);
+        const auto modifiedCookedData = fabricCooker->CookFabric(modifiedVertices, plane.m_indices);
+        EXPECT_EQ(cache.GetHitCount(), initialHits);
+
+        ASSERT_TRUE(cookedData.has_value());
+        ASSERT_TRUE(modifiedCookedData.has_value());
+        EXPECT_NE(cookedData->m_id, modifiedCookedData->m_id);
+        const auto expectedCookedData =
+            NvCloth::Internal::Cook(modifiedVertices, plane.m_indices, AZ::Vector3(0.0f, 0.0f, -9.81f), true);
+        ASSERT_TRUE(expectedCookedData.has_value());
+        ExpectEq(*modifiedCookedData, *expectedCookedData);
+    }
+
+    TEST(NvClothSystem, FactoryCooker_ClothsFromReusedCookedData_KeepTheirOwnState)
+    {
+        const TriangleInput plane = CreatePlane(1.71f, 2.37f, 5, 5);
+        auto* fabricCooker = AZ::Interface<NvCloth::IFabricCooker>::Get();
+        auto* clothSystem = AZ::Interface<NvCloth::IClothSystem>::Get();
+
+        const auto cookedData1 = fabricCooker->CookFabric(plane.m_vertices, plane.m_indices);
+        const auto cookedData2 = fabricCooker->CookFabric(plane.m_vertices, plane.m_indices);
+        ASSERT_TRUE(cookedData1.has_value() && cookedData2.has_value());
+        NvCloth::ICloth* cloth1 = clothSystem->CreateCloth(plane.m_vertices, *cookedData1);
+        NvCloth::ICloth* cloth2 = clothSystem->CreateCloth(plane.m_vertices, *cookedData2);
+        ASSERT_NE(cloth1, nullptr);
+        ASSERT_NE(cloth2, nullptr);
+        EXPECT_NE(cloth1->GetId(), cloth2->GetId());
+
+        AZStd::vector<NvCloth::SimParticleFormat> movedParticles = plane.m_vertices;
+        for (auto& particle : movedParticles)
+        {
+            particle.Set(particle.GetX() + 5.0f, particle.GetY(), particle.GetZ(), 0.0f);
+        }
+        cloth1->SetParticles(movedParticles);
+
+        EXPECT_THAT(cloth1->GetParticles(), ::testing::Pointwise(ContainerIsCloseTolerance(Tolerance), movedParticles));
+        EXPECT_THAT(cloth2->GetParticles(), ::testing::Pointwise(ContainerIsCloseTolerance(Tolerance), plane.m_vertices));
+
+        // Destroying one cloth leaves the other and the cached data usable
+        clothSystem->DestroyCloth(cloth1);
+        EXPECT_THAT(cloth2->GetParticles(), ::testing::Pointwise(ContainerIsCloseTolerance(Tolerance), plane.m_vertices));
+        clothSystem->DestroyCloth(cloth2);
+        const auto cookedData3 = fabricCooker->CookFabric(plane.m_vertices, plane.m_indices);
+        ASSERT_TRUE(cookedData3.has_value());
+        ExpectEq(*cookedData3, *cookedData1);
+    }
+
+    TEST(NvClothSystem, FactoryCooker_CookFabricFromSeveralThreads_EachGetsItsOwnFabric)
+    {
+        constexpr size_t NumThreads = 4;
+        constexpr size_t NumMeshes = 3;
+        constexpr size_t NumIterations = 20;
+
+        AZStd::array<TriangleInput, NumMeshes> planes;
+        AZStd::array<AZStd::optional<NvCloth::FabricCookedData>, NumMeshes> expected;
+        for (size_t i = 0; i < NumMeshes; ++i)
+        {
+            planes[i] = CreatePlane(3.0f + i, 1.13f, 5, 5);
+            expected[i] = NvCloth::Internal::Cook(planes[i].m_vertices, planes[i].m_indices, AZ::Vector3(0.0f, 0.0f, -9.81f), true);
+            ASSERT_TRUE(expected[i].has_value());
+        }
+
+        AZStd::atomic_int mismatches{ 0 };
+        AZStd::vector<AZStd::thread> threads;
+        for (size_t threadIndex = 0; threadIndex < NumThreads; ++threadIndex)
+        {
+            threads.emplace_back(
+                [&, threadIndex]()
+                {
+                    for (size_t i = 0; i < NumIterations; ++i)
+                    {
+                        const size_t mesh = (threadIndex + i) % NumMeshes;
+                        const auto cookedData = AZ::Interface<NvCloth::IFabricCooker>::Get()->CookFabric(
+                            planes[mesh].m_vertices, planes[mesh].m_indices);
+                        if (!cookedData || cookedData->m_id != expected[mesh]->m_id ||
+                            cookedData->m_internalData.m_restValues != expected[mesh]->m_internalData.m_restValues)
+                        {
+                            ++mismatches;
+                        }
+                    }
+                });
+        }
+        for (auto& thread : threads)
+        {
+            thread.join();
+        }
+        EXPECT_EQ(mismatches, 0);
     }
 } // namespace UnitTest
