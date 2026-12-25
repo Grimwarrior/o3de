@@ -223,5 +223,33 @@ namespace EMotionFX
             EXPECT_EQ(renderActorInstance->GetActor(), actorAsset->GetActor());
             EXPECT_EQ(renderActorInstance->m_rayTracingEnabled, true);
         }
+
+        TEST_F(RenderBackendManagerFixture, InitRenderActorTwice_KeepsTheSameRenderActor)
+        {
+            m_renderBackend = aznew TestRenderBackend();
+            AZ::Interface<RenderBackendManager>::Get()->SetRenderBackend(m_renderBackend);
+
+            const auto createActorAsset = [](const char* assetId)
+            {
+                return TestActorAssets::GetAssetFromActor(
+                    AZ::Data::AssetId(assetId), ActorFactory::CreateAndInit<JackNoMeshesActor>());
+            };
+
+            // Every actor component calls it when creating its instance, they all have to share the same render actor.
+            AZ::Data::Asset<ActorAsset> actorAsset = createActorAsset("{5C0A3C2E-4B9E-4C39-8F0D-0E8D8B1C7A52}");
+            EXPECT_EQ(actorAsset->GetRenderActor(), nullptr);
+            actorAsset->InitRenderActor();
+            RenderActor* renderActor = actorAsset->GetRenderActor();
+            ASSERT_NE(renderActor, nullptr);
+            actorAsset->InitRenderActor();
+            EXPECT_EQ(actorAsset->GetRenderActor(), renderActor);
+
+            // A different asset object, which is also what reloading an actor creates, has its own.
+            AZ::Data::Asset<ActorAsset> otherActorAsset = createActorAsset("{0B5E7C1D-93A4-4F0A-9C55-6D2B7E4F1A38}");
+            otherActorAsset->InitRenderActor();
+            ASSERT_NE(otherActorAsset->GetRenderActor(), nullptr);
+            EXPECT_NE(otherActorAsset->GetRenderActor(), renderActor);
+            EXPECT_EQ(azdynamic_cast<TestRenderActor*>(otherActorAsset->GetRenderActor())->m_actorAsset, otherActorAsset.Get());
+        }
     } // namespace Integration
 } // namespace EMotionFX

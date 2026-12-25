@@ -43,6 +43,13 @@ namespace EMotionFX
 
         void ActorAsset::InitRenderActor()
         {
+            // The render actor holds the data shared by all the instances of this actor, so it's created only once.
+            // A reloaded actor is a new asset object, which creates its own.
+            if (m_renderActor)
+            {
+                return;
+            }
+
             RenderBackend* renderBackend = AZ::Interface<RenderBackendManager>::Get()->GetRenderBackend();
             m_renderActor.reset(renderBackend->CreateActor(this));
         }
