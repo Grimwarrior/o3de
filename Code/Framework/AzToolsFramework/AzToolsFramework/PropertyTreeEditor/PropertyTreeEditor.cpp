@@ -238,6 +238,27 @@ namespace AzToolsFramework
         return {PropertyAccessOutcome::ValueType(nodeData, typeInfoHelper.get_type_info())};
     }
 
+    namespace
+    {
+        void AssignSimpleAssetPath(AzFramework::SimpleAssetReferenceBase& reference, const AZ::Data::AssetId& assetId)
+        {
+            AZStd::string assetPath;
+            if (assetId.IsValid())
+            {
+                AZ::Data::AssetCatalogRequestBus::BroadcastResult(
+                    assetPath, &AZ::Data::AssetCatalogRequests::GetAssetPathById, assetId);
+            }
+            reference.SetAssetPath(assetPath.c_str());
+        }
+
+        void AssignAsset(AZ::Data::Asset<AZ::Data::AssetData>& asset, const AZ::Data::AssetId& assetId)
+        {
+            using namespace AZ::Data;
+            asset = assetId.IsValid() ? AssetManager::Instance().GetAsset(assetId, asset.GetType(), asset.GetAutoLoadBehavior())
+                                      : Asset<AssetData>(AssetId(), asset.GetType());
+        }
+    } // namespace
+
     bool PropertyTreeEditor::SetSimpleAssetPath(const AZ::Data::AssetId& assetId, const PropertyTreeEditorNode& pteNode)
     {
         // Handle SimpleAssetReference
@@ -245,31 +266,12 @@ namespace AzToolsFramework
         bool updated = false;
         size_t numInstances = pteNode.m_nodePtr->GetNumInstances();
 
-        // Get Asset Id from any
-        AZStd::string assetPath;
-        if (assetId.IsValid())
-        {
-            // Get Asset Path from Asset Id
-            AZ::Data::AssetCatalogRequestBus::BroadcastResult(assetPath, &AZ::Data::AssetCatalogRequests::GetAssetPathById, assetId);
-        }
-
         for (size_t idx = 0; idx < numInstances; ++idx)
         {
             AzFramework::SimpleAssetReferenceBase* instancePtr = reinterpret_cast<AzFramework::SimpleAssetReferenceBase*>(pteNode.m_nodePtr->GetInstance(idx));
 
-            // Check if valid assetId was provided
-            if (assetId.IsValid())
-            {
-                // Set Asset Path in Asset Reference
-                instancePtr->SetAssetPath(assetPath.c_str());
-                updated = true;
-            }
-            else
-            {
-                // Clear Asset Path in Asset Reference
-                instancePtr->SetAssetPath("");
-                updated = true;
-            }
+            AssignSimpleAssetPath(*instancePtr, assetId);
+            updated = true;
         }
 
         return updated;
@@ -283,16 +285,8 @@ namespace AzToolsFramework
         for (size_t idx = 0; idx < numInstances; ++idx)
         {
             Asset<AssetData>* instancePtr = reinterpret_cast<Asset<AssetData>*>(pteNode.m_nodePtr->GetInstance(idx));
-            if (assetId.IsValid())
-            {
-                *instancePtr = AssetManager::Instance().GetAsset(assetId, instancePtr->GetType(), instancePtr->GetAutoLoadBehavior());
-                updated = true;
-            }
-            else
-            {
-                *instancePtr = Asset<AssetData>(AssetId(), instancePtr->GetType());
-                updated = true;
-            }
+            AssignAsset(*instancePtr, assetId);
+            updated = true;
         }
         return updated;
     }
@@ -532,6 +526,86 @@ namespace AzToolsFramework
         return { PropertyTreeEditor::AssociatePairInfo{pairClass, keyElement, valueElement} };
     }
 
+    bool PropertyTreeEditor::MakeElementSource(
+        const AZ::SerializeContext::ClassElement& element, const AZStd::any& value, ElementSource& source)
+    {
+        const AZ::SerializeContext::ClassData* classData = element.m_genericClassInfo
+            ? element.m_genericClassInfo->GetClassData()
+            : m_serializeContext->FindClassData(element.m_typeId);
+        const AZ::IRttiHelper* rtti = classData ? classData->m_azRtti : nullptr;
+        const bool isPointer = (element.m_flags & AZ::SerializeContext::ClassElement::FLG_POINTER) != 0;
+
+        if (!isPointer && rtti && (value.empty() || value.type() == azrtti_typeid<AZ::Data::AssetId>()))
+        {
+            source.m_isSimpleAsset = rtti->IsTypeOf(azrtti_typeid<AzFramework::SimpleAssetReferenceBase>());
+            source.m_isAsset = !source.m_isSimpleAsset && rtti->GetGenericTypeId() == azrtti_typeid<AZ::Data::Asset>();
+            if (source.m_isSimpleAsset || source.m_isAsset)
+            {
+                source.m_assetId = value.empty() ? AZ::Data::AssetId() : AZStd::any_cast<AZ::Data::AssetId>(value);
+                return true;
+            }
+        }
+
+        // An empty value stands for the type's default
+        if (value.empty() && !isPointer)
+        {
+            source.m_converted = m_serializeContext->CreateAny(element.m_typeId);
+            source.m_data = AZStd::any_cast<void>(&source.m_converted);
+            source.m_typeId = element.m_typeId;
+            if (source.m_data)
+            {
+                return true;
+            }
+        }
+        else if (!isPointer)
+        {
+            const void* valueData = AZStd::any_cast<void>(&value);
+            if (value.type() == element.m_typeId || (classData && value.type() == classData->m_typeId))
+            {
+                source.m_data = valueData;
+                source.m_typeId = value.type();
+                return true;
+            }
+
+            // Enums are written as the integer they are stored as
+            const AZ::TypeId underlyingTypeId = rtti ? AZ::Internal::GetUnderlyingTypeId(*rtti) : AZ::TypeId::CreateNull();
+            for (const AZ::TypeId& typeId : { element.m_typeId, underlyingTypeId })
+            {
+                if (!typeId.IsNull() && HandleTypeConversion(value.type(), typeId, valueData, source.m_converted))
+                {
+                    // The conversion leaves m_converted empty when the types already match
+                    source.m_data = source.m_converted.empty() ? valueData : AZStd::any_cast<void>(&source.m_converted);
+                    source.m_typeId = typeId;
+                    return true;
+                }
+            }
+        }
+
+        AZ_Warning(
+            "PropertyTreeEditor",
+            false,
+            "A value of type %s cannot be stored in a container of %s.",
+            value.type().ToString<AZStd::string>().c_str(),
+            classData ? classData->m_name : element.m_typeId.ToString<AZStd::string>().c_str());
+        return false;
+    }
+
+    void PropertyTreeEditor::WriteElement(void* destination, const ElementSource& source)
+    {
+        if (source.m_isSimpleAsset)
+        {
+            AssignSimpleAssetPath(*reinterpret_cast<AzFramework::SimpleAssetReferenceBase*>(destination), source.m_assetId);
+        }
+        else if (source.m_isAsset)
+        {
+            AssignAsset(*reinterpret_cast<AZ::Data::Asset<AZ::Data::AssetData>*>(destination), source.m_assetId);
+        }
+        else
+        {
+            m_serializeContext->CloneObjectInplace(destination, source.m_data, source.m_typeId);
+        }
+    }
+
     bool PropertyTreeEditor::IsContainer(AZStd::string_view propertyPath) const
     {
         return FetchContainerData(propertyPath).has_value();
@@ -592,6 +666,16 @@ namespace AzToolsFramework
             {
                 return PropertyAccessOutcome{ AZStd::unexpect, PropertyAccessOutcome::ErrorType("RemoveContainerItem - invalid key pair for associative container") };
             }
+            ElementSource keySource;
+            ElementSource valueSource;
+            if (!MakeElementSource(*keyPairInfo.value().m_keyElement, key, keySource))
+            {
+                return PropertyAccessOutcome{ AZStd::unexpect, PropertyAccessOutcome::ErrorType("AddContainerItem - key type cannot be converted to the container's type.") };
+            }
+            if (!MakeElementSource(*keyPairInfo.value().m_valueElement, value, valueSource))
+            {
+                return PropertyAccessOutcome{ AZStd::unexpect, PropertyAccessOutcome::ErrorType("AddContainerItem - value type cannot be converted to the container's type.") };
+            }
             void* newEntry = data.value().m_dataContainer->ReserveElement(nodePtr->FirstInstance(), data.value().m_valueElement);
             if (newEntry)
             {
@@ -599,8 +683,8 @@ namespace AzToolsFramework
                 void* valueAddress = keyPairInfo.value().m_pairClass->m_container->GetElementByIndex(newEntry, keyPairInfo.value().m_valueElement, 1);
                 if (keyAddress && valueAddress)
                 {
-                    m_serializeContext->CloneObjectInplace(keyAddress, AZStd::any_cast<void>(&key), key.type());
-                    m_serializeContext->CloneObjectInplace(valueAddress, AZStd::any_cast<void>(&value), value.type());
+                    WriteElement(keyAddress, keySource);
+                    WriteElement(valueAddress, valueSource);
                     data.value().m_dataContainer->StoreElement(nodePtr->FirstInstance(), newEntry);
                     return { PropertyAccessOutcome::ValueType(true) };
                 }
@@ -612,11 +696,15 @@ namespace AzToolsFramework
         }
         else
         {
+            ElementSource source;
+            if (!MakeElementSource(*data.value().m_valueElement, value, source))
+            {
+                return PropertyAccessOutcome{ AZStd::unexpect, PropertyAccessOutcome::ErrorType("AddContainerItem - value type cannot be converted to the container's type.") };
+            }
             void* destination = data.value().m_dataContainer->ReserveElement(nodePtr->FirstInstance(), data.value().m_valueElement);
             if (destination)
             {
-                const void* source = AZStd::any_cast<void>(&value);
-                m_serializeContext->CloneObjectInplace(destination, source, value.type());
+                WriteElement(destination, source);
                 return { PropertyAccessOutcome::ValueType(true) };
             }
             else
@@ -689,8 +777,12 @@ namespace AzToolsFramework
             void* destination = data.value().m_dataContainer->GetElementByIndex(nodePtr->FirstInstance(), data.value().m_valueElement, index);
             if (destination)
             {
-                const void* source = AZStd::any_cast<void>(&value);
-                m_serializeContext->CloneObjectInplace(destination, source, value.type());
+                ElementSource source;
+                if (!MakeElementSource(*data.value().m_valueElement, value, source))
+                {
+                    return PropertyAccessOutcome{ AZStd::unexpect, PropertyAccessOutcome::ErrorType("UpdateContainerItem - value type cannot be converted to the container's type.") };
+                }
+                WriteElement(destination, source);
                 return { PropertyAccessOutcome::ValueType(true) };
             }
         }
@@ -706,8 +798,12 @@ namespace AzToolsFramework
             if (keyPairValue)
             {
                 void* destination = keyPairInfo.value().m_pairClass->m_container->GetElementByIndex(keyPairValue, keyPairInfo.value().m_valueElement, 1);
-                const void* source = AZStd::any_cast<void>(&value);
-                m_serializeContext->CloneObjectInplace(destination, source, value.type());
+                ElementSource source;
+                if (!MakeElementSource(*keyPairInfo.value().m_valueElement, value, source))
+                {
+                    return PropertyAccessOutcome{ AZStd::unexpect, PropertyAccessOutcome::ErrorType("UpdateContainerItem - value type cannot be converted to the container's type.") };
+                }
+                WriteElement(destination, source);
                 return { PropertyAccessOutcome::ValueType(true) };
             }
         }
@@ -819,6 +915,24 @@ namespace AzToolsFramework
         if (toType == AZ::AzTypeInfo<float>::Uuid())
         {
             convertedValue = aznumeric_cast<float>(fromValue);
+            return &convertedValue;
+        }
+
+        if (toType == AZ::AzTypeInfo<double>::Uuid())
+        {
+            convertedValue = aznumeric_cast<double>(fromValue);
+            return &convertedValue;
+        }
+
+        if (toType == AZ::AzTypeInfo<AZ::u64>::Uuid())
+        {
+            convertedValue = aznumeric_cast<AZ::u64>(fromValue);
+            return &convertedValue;
+        }
+
+        if (toType == AZ::AzTypeInfo<AZ::s64>::Uuid())
+        {
+            convertedValue = aznumeric_cast<AZ::s64>(fromValue);
             return &convertedValue;
         }
 

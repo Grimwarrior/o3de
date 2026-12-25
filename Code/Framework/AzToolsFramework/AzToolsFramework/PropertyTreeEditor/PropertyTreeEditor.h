@@ -129,6 +129,24 @@ namespace AzToolsFramework
             const AZ::SerializeContext::ClassElement* m_valueElement = nullptr;
         };
 
+        //! What to copy into an element of a container to give it a new value.
+        struct ElementSource final
+        {
+            //! Keeps a converted value alive.
+            AZStd::any m_converted;
+            //! Null for an asset reference, which is written from m_assetId.
+            const void* m_data = nullptr;
+            AZ::TypeId m_typeId = AZ::TypeId::CreateNull();
+            AZ::Data::AssetId m_assetId;
+            bool m_isAsset = false;
+            bool m_isSimpleAsset = false;
+        };
+
+        //! Fits @value to the type of a container's @element, converting it where SetProperty() would too.
+        //! Returns false, with a warning, when it does not fit: writing it anyway would corrupt memory.
+        bool MakeElementSource(const AZ::SerializeContext::ClassElement& element, const AZStd::any& value, ElementSource& source);
+        void WriteElement(void* destination, const ElementSource& source);
+
         bool SetSimpleAssetPath(const AZ::Data::AssetId& assetId, const PropertyTreeEditorNode& pteNode);
         bool SetAssetData(const AZ::Data::AssetId& assetId, const PropertyTreeEditorNode& pteNode);
 

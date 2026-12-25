@@ -107,6 +107,11 @@ namespace UnitTest
 
         AZStd::vector<PropertyTreeEditorNestedTester> m_myList;
         AZStd::unordered_map<AZStd::string, PropertyTreeEditorNestedTester> m_myMap;
+        AZStd::vector<AZStd::string> m_myStrings;
+        AZStd::vector<float> m_myFloats;
+        AZStd::vector<AZ::u64> m_myIds;
+        AZStd::vector<AZ::Data::Asset<MockAssetData>> m_myAssets;
+        AZStd::vector<AzFramework::SimpleAssetReference<TestSimpleAsset>> m_mySimpleAssets;
 
         PropertyTreeEditorNestedTester m_nestedTester;
         PropertyTreeEditorNestedTester m_nestedTesterHiddenChildren;
@@ -132,6 +137,11 @@ namespace UnitTest
                     ->Field("myGroupedString", &PropertyTreeEditorTester::m_myGroupedString)
                     ->Field("myList", &PropertyTreeEditorTester::m_myList)
                     ->Field("myMap", &PropertyTreeEditorTester::m_myMap)
+                    ->Field("myStrings", &PropertyTreeEditorTester::m_myStrings)
+                    ->Field("myFloats", &PropertyTreeEditorTester::m_myFloats)
+                    ->Field("myIds", &PropertyTreeEditorTester::m_myIds)
+                    ->Field("myAssets", &PropertyTreeEditorTester::m_myAssets)
+                    ->Field("mySimpleAssets", &PropertyTreeEditorTester::m_mySimpleAssets)
                     ->Field("mySubBlock", &PropertyTreeEditorTester::m_mySubBlock)
                     ->Field("myHiddenDouble", &PropertyTreeEditorTester::m_myHiddenDouble)
                     ->Field("myReadOnlyShort", &PropertyTreeEditorTester::m_myReadOnlyShort)
@@ -164,6 +174,11 @@ namespace UnitTest
                         ->DataElement(AZ::Edit::UIHandlers::Default, &PropertyTreeEditorTester::m_myNewInt, "My New Int", "A test int.", "My Old Int")
                         ->DataElement(AZ::Edit::UIHandlers::Default, &PropertyTreeEditorTester::m_myList, "My New List", "A test vector<>.", "My Old List")
                         ->DataElement(AZ::Edit::UIHandlers::Default, &PropertyTreeEditorTester::m_myMap, "My Map", "A test unordered_map<>.", "My Old Map")
+                        ->DataElement(AZ::Edit::UIHandlers::Default, &PropertyTreeEditorTester::m_myStrings, "My Strings", "Strings.")
+                        ->DataElement(AZ::Edit::UIHandlers::Default, &PropertyTreeEditorTester::m_myFloats, "My Floats", "Floats.")
+                        ->DataElement(AZ::Edit::UIHandlers::Default, &PropertyTreeEditorTester::m_myIds, "My Ids", "Ids.")
+                        ->DataElement(AZ::Edit::UIHandlers::Default, &PropertyTreeEditorTester::m_myAssets, "My Assets", "Assets.")
+                        ->DataElement(AZ::Edit::UIHandlers::Default, &PropertyTreeEditorTester::m_mySimpleAssets, "My Simple Assets", "Assets.")
                         ->DataElement(AZ::Edit::UIHandlers::Default, &PropertyTreeEditorTester::m_myAssetData, "My Asset Data", "An test asset data.")
                         ->DataElement(AZ::Edit::UIHandlers::Default, &PropertyTreeEditorTester::m_myTestSimpleAsset, "My Test Simple Asset", "A test simple asset ref.")
                         ->DataElement(AZ::Edit::UIHandlers::Default, &PropertyTreeEditorTester::m_myHiddenDouble, "My Hidden Double", "A test hidden node.", "My Old Double")
@@ -505,6 +520,80 @@ namespace UnitTest
             EXPECT_EQ(3, AZStd::any_cast<AZ::u64>(propertyTree.GetContainerCount("My New List").GetValue()));
             propertyTree.ResetContainer("My New List");
         }
+    }
+
+    TEST_F(PropertyTreeEditorTests, ContainerItemsAreConvertedToTheElementType)
+    {
+        AZ::ComponentApplicationBus::BroadcastResult(m_serializeContext, &AZ::ComponentApplicationRequests::GetSerializeContext);
+
+        PropertyTreeEditorTester tester;
+        tester.Reflect(m_serializeContext);
+        PropertyTreeEditor propertyTree = PropertyTreeEditor(&tester, AZ::AzTypeInfo<PropertyTreeEditorTester>::Uuid());
+        const AZStd::any first = AZStd::make_any<AZ::s64>(0);
+
+        // The types Python sends: string_view, s64 and double
+        EXPECT_TRUE(propertyTree.AddContainerItem("My Strings", first, AZStd::make_any<AZStd::string_view>("Guard")).IsSuccess());
+        ASSERT_EQ(1, tester.m_myStrings.size());
+        EXPECT_STREQ("Guard", tester.m_myStrings[0].c_str());
+        EXPECT_TRUE(propertyTree.UpdateContainerItem("My Strings", first, AZStd::make_any<AZStd::string_view>("Chase")).IsSuccess());
+        EXPECT_STREQ("Chase", tester.m_myStrings[0].c_str());
+
+        EXPECT_TRUE(propertyTree.AppendContainerItem("My Floats", AZStd::make_any<double>(1.5)).IsSuccess());
+        EXPECT_TRUE(propertyTree.AppendContainerItem("My Floats", AZStd::make_any<AZ::s64>(2)).IsSuccess());
+        EXPECT_TRUE(propertyTree.AppendContainerItem("My Floats", AZStd::any()).IsSuccess());
+        ASSERT_EQ(3, tester.m_myFloats.size());
+        EXPECT_FLOAT_EQ(1.5f, tester.m_myFloats[0]);
+        EXPECT_FLOAT_EQ(2.0f, tester.m_myFloats[1]);
+        EXPECT_FLOAT_EQ(0.0f, tester.m_myFloats[2]);
+
+        EXPECT_TRUE(propertyTree.AppendContainerItem("My Ids", AZStd::make_any<AZ::s64>(1234567890123)).IsSuccess());
+        ASSERT_EQ(1, tester.m_myIds.size());
+        EXPECT_EQ(1234567890123u, tester.m_myIds[0]);
+    }
+
+    TEST_F(PropertyTreeEditorTests, ContainerItemsOfAnotherTypeAreRejected)
+    {
+        AZ::ComponentApplicationBus::BroadcastResult(m_serializeContext, &AZ::ComponentApplicationRequests::GetSerializeContext);
+
+        PropertyTreeEditorTester tester;
+        tester.Reflect(m_serializeContext);
+        tester.m_myStrings.push_back("kept");
+        PropertyTreeEditor propertyTree = PropertyTreeEditor(&tester, AZ::AzTypeInfo<PropertyTreeEditorTester>::Uuid());
+        const AZStd::any first = AZStd::make_any<AZ::s64>(0);
+        const AZStd::any assetId = AZStd::make_any<AZ::Data::AssetId>(AZ::Uuid::CreateRandom(), 1);
+
+        EXPECT_FALSE(propertyTree.AppendContainerItem("My Strings", assetId).IsSuccess());
+        EXPECT_FALSE(propertyTree.UpdateContainerItem("My Strings", first, AZStd::make_any<double>(1.0)).IsSuccess());
+        EXPECT_FALSE(propertyTree.AppendContainerItem("My New List", assetId).IsSuccess());
+        EXPECT_FALSE(propertyTree.AppendContainerItem("My Assets", AZStd::make_any<AZStd::string_view>("a path")).IsSuccess());
+        const AZStd::any nested = AZStd::make_any<PropertyTreeEditorTester::PropertyTreeEditorNestedTester>();
+        EXPECT_FALSE(propertyTree.AddContainerItem("My Map", AZStd::make_any<AZ::s64>(1), nested).IsSuccess());
+        EXPECT_FALSE(propertyTree.AddContainerItem("My Map", AZStd::make_any<AZStd::string_view>("one"), assetId).IsSuccess());
+
+        ASSERT_EQ(1, tester.m_myStrings.size());
+        EXPECT_STREQ("kept", tester.m_myStrings[0].c_str());
+        EXPECT_TRUE(tester.m_myList.empty());
+        EXPECT_TRUE(tester.m_myAssets.empty());
+        EXPECT_TRUE(tester.m_myMap.empty());
+    }
+
+    TEST_F(PropertyTreeEditorTests, ContainerOfAssetsTakesAssetIds)
+    {
+        AZ::ComponentApplicationBus::BroadcastResult(m_serializeContext, &AZ::ComponentApplicationRequests::GetSerializeContext);
+
+        PropertyTreeEditorTester tester;
+        tester.Reflect(m_serializeContext);
+        PropertyTreeEditor propertyTree = PropertyTreeEditor(&tester, AZ::AzTypeInfo<PropertyTreeEditorTester>::Uuid());
+
+        // An invalid id clears the reference, as SetProperty does
+        EXPECT_TRUE(propertyTree.AppendContainerItem("My Assets", AZStd::make_any<AZ::Data::AssetId>()).IsSuccess());
+        ASSERT_EQ(1, tester.m_myAssets.size());
+        EXPECT_FALSE(tester.m_myAssets[0].GetId().IsValid());
+        EXPECT_EQ(azrtti_typeid<MockAssetData>(), tester.m_myAssets[0].GetType());
+
+        EXPECT_TRUE(propertyTree.AppendContainerItem("My Simple Assets", AZStd::make_any<AZ::Data::AssetId>()).IsSuccess());
+        ASSERT_EQ(1, tester.m_mySimpleAssets.size());
+        EXPECT_TRUE(tester.m_mySimpleAssets[0].GetAssetPath().empty());
     }
 
     TEST_F(PropertyTreeEditorTests, PropertyTreeUnorderedMapContainerSupport)
