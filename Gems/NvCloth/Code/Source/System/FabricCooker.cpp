@@ -10,8 +10,10 @@
 #include <AzCore/Debug/Profiler.h>
 #include <AzCore/std/smart_ptr/make_shared.h>
 #include <AzCore/std/smart_ptr/unique_ptr.h>
+#include <AzCore/std/containers/array.h>
 #include <AzCore/std/containers/map.h>
 #include <AzCore/std/containers/set.h>
+#include <AzCore/Utils/TypeHash.h>
 
 #include <System/FabricCooker.h>
 
@@ -22,7 +24,8 @@
 namespace NvCloth
 {
     AZ_CVAR(uint32_t, cloth_FabricCacheSizeKB, 32 * 1024, nullptr, AZ::ConsoleFunctorFlags::Null,
-        "Memory budget in KB to keep cooked fabrics, so cloths with identical meshes are cooked only once. Use 0 to cook every time.");
+        "Memory budget in KB to keep cooked fabrics, so cloths with identical meshes are cooked only once. "
+        "Simplified meshes are kept as well, with a budget of the same size. Use 0 to repeat the work every time.");
 
     namespace Internal
     {
@@ -32,20 +35,22 @@ namespace NvCloth
             const AZ::Vector3& fabricGravity,
             bool useGeodesicTether)
         {
-            AZ::Crc32 upperCrc32(particles.data(), sizeof(SimParticleFormat)*particles.size());
-            upperCrc32.Add(&fabricGravity, sizeof(fabricGravity));
+            auto hashBuffer = [](const auto& buffer, AZ::HashValue64 seed)
+            {
+                return buffer.empty()
+                    ? seed
+                    : AZ::TypeHash64(reinterpret_cast<const uint8_t*>(buffer.data()), buffer.size() * sizeof(*buffer.data()), seed);
+            };
 
-            AZ::Crc32 lowerCrc32(indices.data(), sizeof(SimIndexType)*indices.size());
-            lowerCrc32.Add(&useGeodesicTether, sizeof(useGeodesicTether));
+            // Only the 3 components of the gravity, the padding of Vector3 can have any value.
+            AZStd::array<float, 4> parameters{ {0.0f, 0.0f, 0.0f, useGeodesicTether ? 1.0f : 0.0f} };
+            fabricGravity.StoreToFloat3(parameters.data());
 
-            const AZ::u32 upper = static_cast<AZ::u32>(upperCrc32);
-            const AZ::u32 lower = static_cast<AZ::u32>(lowerCrc32);
+            AZ::HashValue64 hash = AZ::TypeHash64(parameters);
+            hash = hashBuffer(particles, hash);
+            hash = hashBuffer(indices, hash);
 
-            const AZ::u64 id =
-                static_cast<AZ::u64>(lower) |
-                (static_cast<AZ::u64>(upper) << 32);
-
-            return FabricId(id);
+            return FabricId(static_cast<AZ::u64>(hash));
         }
 
         nv::cloth::BoundedData ToNvBoundedData(const void* data, size_t stride, size_t count)
@@ -302,6 +307,89 @@ namespace NvCloth
             AZ_Assert(simplifiedIndex == simplifiedIndices.size(),
                 "Number of indices after removing static particles is %zu, but it's expected %zu.", simplifiedIndex, simplifiedIndices.size());
         }
+
+        void Simplify(
+            const AZStd::vector<SimParticleFormat>& particles,
+            const AZStd::vector<SimIndexType>& indices,
+            AZStd::vector<SimParticleFormat>& simplifiedParticles,
+            AZStd::vector<SimIndexType>& simplifiedIndices,
+            AZStd::vector<int>& remappedVertices,
+            bool removeStaticTriangles)
+        {
+            // Weld vertices together
+            AZStd::vector<SimParticleFormat> weldedParticles;
+            AZStd::vector<SimIndexType> weldedIndices;
+            AZStd::vector<int> weldedRemappedVertices;
+            Internal::WeldVertices(
+                particles, indices,
+                weldedParticles, weldedIndices,
+                weldedRemappedVertices);
+
+            if (!removeStaticTriangles)
+            {
+                simplifiedParticles = AZStd::move(weldedParticles);
+                simplifiedIndices = AZStd::move(weldedIndices);
+                remappedVertices = AZStd::move(weldedRemappedVertices);
+                return;
+            }
+
+            // Remove static particles
+            AZStd::vector<int> simplifiedRemappedVertices;
+            Internal::RemoveStaticTriangles(
+                weldedParticles, weldedIndices,
+                simplifiedParticles, simplifiedIndices,
+                simplifiedRemappedVertices);
+
+            // Compose final remapped vertices
+            remappedVertices.resize_no_construct(particles.size());
+            for (size_t i = 0; i < particles.size(); ++i)
+            {
+                const int weldedRemappedIndex = weldedRemappedVertices[i];
+                remappedVertices[i] = simplifiedRemappedVertices[weldedRemappedIndex];
+            }
+        }
+
+        template<typename T>
+        static size_t BufferSize(const AZStd::vector<T>& buffer)
+        {
+            return buffer.size() * sizeof(T);
+        }
+
+        // Bitwise comparison, the same bits always give the same result.
+        template<typename T>
+        static bool SameContent(const AZStd::vector<T>& lhs, const AZStd::vector<T>& rhs)
+        {
+            return lhs.size() == rhs.size() &&
+                (lhs.empty() || memcmp(lhs.data(), rhs.data(), BufferSize(lhs)) == 0);
+        }
+
+        static auto MatchesCookedData(
+            const AZStd::vector<SimParticleFormat>& particles,
+            const AZStd::vector<SimIndexType>& indices,
+            const AZ::Vector3& fabricGravity,
+            bool useGeodesicTether)
+        {
+            return [&particles, &indices, &fabricGravity, useGeodesicTether](const FabricCookedData& cookedData)
+            {
+                return cookedData.m_useGeodesicTether == useGeodesicTether &&
+                    cookedData.m_gravity == fabricGravity &&
+                    SameContent(cookedData.m_particles, particles) &&
+                    SameContent(cookedData.m_indices, indices);
+            };
+        }
+
+        static auto MatchesSimplifiedMesh(
+            const AZStd::vector<SimParticleFormat>& particles,
+            const AZStd::vector<SimIndexType>& indices,
+            bool removeStaticTriangles)
+        {
+            return [&particles, &indices, removeStaticTriangles](const SimplifiedMesh& simplifiedMesh)
+            {
+                return simplifiedMesh.m_removeStaticTriangles == removeStaticTriangles &&
+                    SameContent(simplifiedMesh.m_particles, particles) &&
+                    SameContent(simplifiedMesh.m_indices, indices);
+            };
+        }
     }
 
     FabricCookedDataCache::CookedDataPtr FabricCookedDataCache::Find(
@@ -310,121 +398,58 @@ namespace NvCloth
         const AZ::Vector3& fabricGravity,
         bool useGeodesicTether)
     {
-        AZStd::scoped_lock lock(m_mutex);
-        CookedDataPtr cookedData = FindAndMarkAsUsed(particles, indices, fabricGravity, useGeodesicTether);
-        if (cookedData)
-        {
-            ++m_hitCount;
-        }
-        return cookedData;
-    }
-
-    FabricCookedDataCache::CookedDataPtr FabricCookedDataCache::FindAndMarkAsUsed(
-        const AZStd::vector<SimParticleFormat>& particles,
-        const AZStd::vector<SimIndexType>& indices,
-        const AZ::Vector3& fabricGravity,
-        bool useGeodesicTether)
-    {
-        // Bitwise comparison, the same bits always cook to the same result.
-        auto sameContent = [](const auto& lhs, const auto& rhs)
-        {
-            return lhs.size() == rhs.size() &&
-                (lhs.empty() || memcmp(lhs.data(), rhs.data(), lhs.size() * sizeof(*lhs.data())) == 0);
-        };
-
-        for (auto it = m_entries.begin(); it != m_entries.end(); ++it)
-        {
-            const FabricCookedData& cookedData = *it->m_cookedData;
-            if (cookedData.m_useGeodesicTether == useGeodesicTether &&
-                cookedData.m_gravity == fabricGravity &&
-                sameContent(cookedData.m_particles, particles) &&
-                sameContent(cookedData.m_indices, indices))
-            {
-                m_entries.splice(m_entries.begin(), m_entries, it); // Now it's the most recently used
-                return m_entries.front().m_cookedData;
-            }
-        }
-
-        return nullptr;
+        return FindValue(Internal::MatchesCookedData(particles, indices, fabricGravity, useGeodesicTether));
     }
 
     void FabricCookedDataCache::Add(const FabricCookedData& cookedData, size_t maxMemoryBytes)
     {
-        const size_t memory = CalculateMemory(cookedData);
-        if (memory > maxMemoryBytes)
-        {
-            return;
-        }
-
-        auto newCookedData = AZStd::make_shared<FabricCookedData>(cookedData);
-
-        AZStd::scoped_lock lock(m_mutex);
-
-        // Another thread might have cooked and added the same fabric in the meantime.
-        if (FindAndMarkAsUsed(cookedData.m_particles, cookedData.m_indices, cookedData.m_gravity, cookedData.m_useGeodesicTether))
-        {
-            return;
-        }
-
-        EvictUntilFits(maxMemoryBytes - memory);
-        m_entries.push_front(Entry{ AZStd::move(newCookedData), memory });
-        m_memoryUsed += memory;
-    }
-
-    void FabricCookedDataCache::EvictUntilFits(size_t maxMemoryBytes)
-    {
-        while (!m_entries.empty() && m_memoryUsed > maxMemoryBytes)
-        {
-            m_memoryUsed -= m_entries.back().m_memory;
-            m_entries.pop_back();
-        }
-    }
-
-    void FabricCookedDataCache::Clear()
-    {
-        AZStd::scoped_lock lock(m_mutex);
-        m_entries.clear();
-        m_memoryUsed = 0;
-    }
-
-    size_t FabricCookedDataCache::GetCount() const
-    {
-        AZStd::scoped_lock lock(m_mutex);
-        return m_entries.size();
-    }
-
-    size_t FabricCookedDataCache::GetMemoryUsed() const
-    {
-        AZStd::scoped_lock lock(m_mutex);
-        return m_memoryUsed;
-    }
-
-    size_t FabricCookedDataCache::GetHitCount() const
-    {
-        AZStd::scoped_lock lock(m_mutex);
-        return m_hitCount;
+        AddValue(
+            AZStd::make_shared<FabricCookedData>(cookedData), CalculateMemory(cookedData), maxMemoryBytes,
+            Internal::MatchesCookedData(
+                cookedData.m_particles, cookedData.m_indices, cookedData.m_gravity, cookedData.m_useGeodesicTether));
     }
 
     size_t FabricCookedDataCache::CalculateMemory(const FabricCookedData& cookedData)
     {
-        auto bufferSize = [](const auto& buffer)
-        {
-            return buffer.size() * sizeof(*buffer.data());
-        };
-
         const FabricCookedData::InternalCookedData& internalData = cookedData.m_internalData;
         return sizeof(FabricCookedData)
-            + bufferSize(cookedData.m_particles)
-            + bufferSize(cookedData.m_indices)
-            + bufferSize(internalData.m_phaseIndices)
-            + bufferSize(internalData.m_phaseTypes)
-            + bufferSize(internalData.m_sets)
-            + bufferSize(internalData.m_restValues)
-            + bufferSize(internalData.m_stiffnessValues)
-            + bufferSize(internalData.m_indices)
-            + bufferSize(internalData.m_anchors)
-            + bufferSize(internalData.m_tetherLengths)
-            + bufferSize(internalData.m_triangles);
+            + Internal::BufferSize(cookedData.m_particles)
+            + Internal::BufferSize(cookedData.m_indices)
+            + Internal::BufferSize(internalData.m_phaseIndices)
+            + Internal::BufferSize(internalData.m_phaseTypes)
+            + Internal::BufferSize(internalData.m_sets)
+            + Internal::BufferSize(internalData.m_restValues)
+            + Internal::BufferSize(internalData.m_stiffnessValues)
+            + Internal::BufferSize(internalData.m_indices)
+            + Internal::BufferSize(internalData.m_anchors)
+            + Internal::BufferSize(internalData.m_tetherLengths)
+            + Internal::BufferSize(internalData.m_triangles);
+    }
+
+    SimplifiedMeshCache::SimplifiedMeshPtr SimplifiedMeshCache::Find(
+        const AZStd::vector<SimParticleFormat>& particles,
+        const AZStd::vector<SimIndexType>& indices,
+        bool removeStaticTriangles)
+    {
+        return FindValue(Internal::MatchesSimplifiedMesh(particles, indices, removeStaticTriangles));
+    }
+
+    void SimplifiedMeshCache::Add(SimplifiedMeshPtr simplifiedMesh, size_t maxMemoryBytes)
+    {
+        const SimplifiedMesh& mesh = *simplifiedMesh;
+        AddValue(
+            simplifiedMesh, CalculateMemory(mesh), maxMemoryBytes,
+            Internal::MatchesSimplifiedMesh(mesh.m_particles, mesh.m_indices, mesh.m_removeStaticTriangles));
+    }
+
+    size_t SimplifiedMeshCache::CalculateMemory(const SimplifiedMesh& simplifiedMesh)
+    {
+        return sizeof(SimplifiedMesh)
+            + Internal::BufferSize(simplifiedMesh.m_particles)
+            + Internal::BufferSize(simplifiedMesh.m_indices)
+            + Internal::BufferSize(simplifiedMesh.m_simplifiedParticles)
+            + Internal::BufferSize(simplifiedMesh.m_simplifiedIndices)
+            + Internal::BufferSize(simplifiedMesh.m_remappedVertices);
     }
 
     AZStd::optional<FabricCookedData> FabricCooker::CookFabric(
@@ -467,36 +492,34 @@ namespace NvCloth
     {
         AZ_PROFILE_FUNCTION(Cloth);
 
-        // Weld vertices together
-        AZStd::vector<SimParticleFormat> weldedParticles;
-        AZStd::vector<SimIndexType> weldedIndices;
-        AZStd::vector<int> weldedRemappedVertices;
-        Internal::WeldVertices(
-            particles, indices,
-            weldedParticles, weldedIndices,
-            weldedRemappedVertices);
-
-        if (!removeStaticTriangles)
+        const size_t cacheMemoryBudget = static_cast<size_t>(cloth_FabricCacheSizeKB) * 1024;
+        if (cacheMemoryBudget == 0)
         {
-            simplifiedParticles = AZStd::move(weldedParticles);
-            simplifiedIndices = AZStd::move(weldedIndices);
-            remappedVertices = AZStd::move(weldedRemappedVertices);
+            m_simplifiedMeshCache.Clear();
+            Internal::Simplify(
+                particles, indices,
+                simplifiedParticles, simplifiedIndices,
+                remappedVertices, removeStaticTriangles);
             return;
         }
 
-        // Remove static particles
-        AZStd::vector<int> simplifiedRemappedVertices;
-        Internal::RemoveStaticTriangles(
-            weldedParticles, weldedIndices,
-            simplifiedParticles, simplifiedIndices,
-            simplifiedRemappedVertices);
-
-        // Compose final remapped vertices
-        remappedVertices.resize_no_construct(particles.size());
-        for (size_t i = 0; i < particles.size(); ++i)
+        SimplifiedMeshCache::SimplifiedMeshPtr simplifiedMesh = m_simplifiedMeshCache.Find(particles, indices, removeStaticTriangles);
+        if (!simplifiedMesh)
         {
-            const int weldedRemappedIndex = weldedRemappedVertices[i];
-            remappedVertices[i] = simplifiedRemappedVertices[weldedRemappedIndex];
+            auto newSimplifiedMesh = AZStd::make_shared<SimplifiedMesh>();
+            newSimplifiedMesh->m_particles = particles;
+            newSimplifiedMesh->m_indices = indices;
+            newSimplifiedMesh->m_removeStaticTriangles = removeStaticTriangles;
+            Internal::Simplify(
+                particles, indices,
+                newSimplifiedMesh->m_simplifiedParticles, newSimplifiedMesh->m_simplifiedIndices,
+                newSimplifiedMesh->m_remappedVertices, removeStaticTriangles);
+            simplifiedMesh = AZStd::move(newSimplifiedMesh);
+            m_simplifiedMeshCache.Add(simplifiedMesh, cacheMemoryBudget);
         }
+
+        simplifiedParticles = simplifiedMesh->m_simplifiedParticles;
+        simplifiedIndices = simplifiedMesh->m_simplifiedIndices;
+        remappedVertices = simplifiedMesh->m_remappedVertices;
     }
 } // namespace NvCloth

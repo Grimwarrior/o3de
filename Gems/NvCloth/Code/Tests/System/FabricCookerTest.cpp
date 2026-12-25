@@ -50,6 +50,13 @@ namespace NvCloth
             AZStd::vector<SimParticleFormat>& simplifiedParticles,
             AZStd::vector<SimIndexType>& simplifiedIndices,
             AZStd::vector<int>& remappedVertices);
+        void Simplify(
+            const AZStd::vector<SimParticleFormat>& particles,
+            const AZStd::vector<SimIndexType>& indices,
+            AZStd::vector<SimParticleFormat>& simplifiedParticles,
+            AZStd::vector<SimIndexType>& simplifiedIndices,
+            AZStd::vector<int>& remappedVertices,
+            bool removeStaticTriangles);
     } // namespace Internal
 } // namespace NvCloth
 
@@ -120,6 +127,22 @@ namespace UnitTest
         EXPECT_TRUE(fabricId1.IsValid());
         EXPECT_TRUE(fabricId2.IsValid());
         EXPECT_NE(fabricId1, fabricId2);
+    }
+
+    TEST(NvClothSystem, FactoryCooker_ComputeFabricIdsWithDifferentMesh_ResultInDifferentIDs)
+    {
+        const TriangleInput plane = CreatePlane(1.0f, 1.0f, 3, 3);
+        TriangleInput otherVertices = plane;
+        otherVertices.m_vertices.back().SetW(0.5f);
+        TriangleInput otherIndices = plane;
+        AZStd::swap(otherIndices.m_indices[0], otherIndices.m_indices[1]);
+        const AZ::Vector3 gravity(0.0f, 0.0f, -9.8f);
+
+        const NvCloth::FabricId id = NvCloth::Internal::ComputeFabricId(plane.m_vertices, plane.m_indices, gravity, true);
+
+        EXPECT_EQ(id, NvCloth::Internal::ComputeFabricId(plane.m_vertices, plane.m_indices, gravity, true));
+        EXPECT_NE(id, NvCloth::Internal::ComputeFabricId(otherVertices.m_vertices, otherVertices.m_indices, gravity, true));
+        EXPECT_NE(id, NvCloth::Internal::ComputeFabricId(otherIndices.m_vertices, otherIndices.m_indices, gravity, true));
     }
 
     TEST(NvClothSystem, FactoryCooker_CopyInternalCookedDataEmpty_CopiedDataIsEmpty)
@@ -662,6 +685,39 @@ namespace UnitTest
             return fabricCooker->GetCookedDataCache();
         }
 
+        const NvCloth::SimplifiedMeshCache& GetCookerSimplifiedMeshCache()
+        {
+            auto* fabricCooker = azdynamic_cast<NvCloth::FabricCooker*>(AZ::Interface<NvCloth::IFabricCooker>::Get());
+            AZ_Assert(fabricCooker, "The registered fabric cooker is not the expected type");
+            return fabricCooker->GetSimplifiedMeshCache();
+        }
+
+        NvCloth::SimplifiedMesh Simplify(const TriangleInput& mesh, bool removeStaticTriangles)
+        {
+            NvCloth::SimplifiedMesh result;
+            AZ::Interface<NvCloth::IFabricCooker>::Get()->SimplifyMesh(
+                mesh.m_vertices, mesh.m_indices,
+                result.m_simplifiedParticles, result.m_simplifiedIndices, result.m_remappedVertices, removeStaticTriangles);
+            return result;
+        }
+
+        // Simplifies without using the cache
+        NvCloth::SimplifiedMesh ExpectedSimplify(const TriangleInput& mesh, bool removeStaticTriangles)
+        {
+            NvCloth::SimplifiedMesh result;
+            NvCloth::Internal::Simplify(
+                mesh.m_vertices, mesh.m_indices,
+                result.m_simplifiedParticles, result.m_simplifiedIndices, result.m_remappedVertices, removeStaticTriangles);
+            return result;
+        }
+
+        void ExpectSameResult(const NvCloth::SimplifiedMesh& lhs, const NvCloth::SimplifiedMesh& rhs)
+        {
+            EXPECT_EQ(lhs.m_simplifiedParticles, rhs.m_simplifiedParticles);
+            EXPECT_EQ(lhs.m_simplifiedIndices, rhs.m_simplifiedIndices);
+            EXPECT_EQ(lhs.m_remappedVertices, rhs.m_remappedVertices);
+        }
+
         NvCloth::FabricCookedData CreateCookedDataForCache(float firstPosition)
         {
             NvCloth::FabricCookedData cookedData;
@@ -807,6 +863,44 @@ namespace UnitTest
             NvCloth::Internal::Cook(modifiedVertices, plane.m_indices, AZ::Vector3(0.0f, 0.0f, -9.81f), true);
         ASSERT_TRUE(expectedCookedData.has_value());
         ExpectEq(*modifiedCookedData, *expectedCookedData);
+    }
+
+    TEST(NvClothSystem, FactoryCooker_SimplifyMeshTwiceWithSameMesh_ReusesResult)
+    {
+        const TriangleInput plane = CreatePlane(1.41f, 2.13f, 7, 6);
+        const size_t initialHits = GetCookerSimplifiedMeshCache().GetHitCount();
+
+        const NvCloth::SimplifiedMesh first = Simplify(plane, true);
+        EXPECT_EQ(GetCookerSimplifiedMeshCache().GetHitCount(), initialHits);
+        const NvCloth::SimplifiedMesh second = Simplify(plane, true);
+        EXPECT_EQ(GetCookerSimplifiedMeshCache().GetHitCount(), initialHits + 1);
+
+        EXPECT_FALSE(first.m_simplifiedParticles.empty());
+        ExpectSameResult(first, ExpectedSimplify(plane, true));
+        ExpectSameResult(second, first);
+    }
+
+    TEST(NvClothSystem, FactoryCooker_SimplifyMeshWithAnyInputDifferent_SimplifiesAgain)
+    {
+        TriangleInput plane = CreatePlane(1.43f, 2.17f, 7, 6);
+        // One fully static triangle, so removing static triangles or not gives a different result
+        for (size_t i = 0; i < 3; ++i)
+        {
+            plane.m_vertices[plane.m_indices[i]].SetW(0.0f);
+        }
+        TriangleInput otherVertices = plane;
+        otherVertices.m_vertices.back().SetW(0.5f);
+        TriangleInput otherIndices = plane;
+        otherIndices.m_indices.resize(otherIndices.m_indices.size() - 3);
+        const size_t initialHits = GetCookerSimplifiedMeshCache().GetHitCount();
+
+        ExpectSameResult(Simplify(plane, true), ExpectedSimplify(plane, true));
+        ExpectSameResult(Simplify(plane, false), ExpectedSimplify(plane, false));
+        ExpectSameResult(Simplify(otherVertices, true), ExpectedSimplify(otherVertices, true));
+        ExpectSameResult(Simplify(otherIndices, true), ExpectedSimplify(otherIndices, true));
+
+        EXPECT_EQ(GetCookerSimplifiedMeshCache().GetHitCount(), initialHits);
+        EXPECT_NE(Simplify(plane, true).m_simplifiedIndices.size(), Simplify(plane, false).m_simplifiedIndices.size());
     }
 
     TEST(NvClothSystem, FactoryCooker_ClothsFromReusedCookedData_KeepTheirOwnState)
