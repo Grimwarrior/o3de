@@ -245,6 +245,32 @@ namespace AzToolsFramework
         int m_testComponentType1Count;
     };
 
+    // A game component without an editor version sits inside a GenericComponentWrapper: the tree has to show the component, not the wrapper.
+    TEST_F(EditorEntitySearchComponentTests, PropertyTreeEditor_OfWrappedGameComponent_ReadsAndWritesTheComponent)
+    {
+        const AZ::EntityId entityId = m_entityMap["cityId"];
+        EditorComponentAPIRequests::AddComponentsOutcome added = AZ::Failure(AZStd::string("not handled"));
+        EditorComponentAPIBus::BroadcastResult(
+            added, &EditorComponentAPIRequests::AddComponentsOfType, entityId, AZ::ComponentTypeList{ m_testComponentType2 });
+        ASSERT_TRUE(added.IsSuccess());
+        ASSERT_EQ(1, added.GetValue().size());
+        const AZ::EntityComponentIdPair component = added.GetValue()[0];
+
+        EditorComponentAPIRequests::PropertyTreeOutcome tree{ AZStd::unexpect, AZStd::string("not handled") };
+        EditorComponentAPIBus::BroadcastResult(tree, &EditorComponentAPIRequests::BuildComponentPropertyTreeEditor, component);
+        ASSERT_TRUE(tree.IsSuccess());
+
+        PropertyTreeEditor::PropertyAccessOutcome value = tree.GetValue().GetProperty("Float");
+        ASSERT_TRUE(value.IsSuccess());
+        EXPECT_FLOAT_EQ(EntitySearch_TestComponent2::DefaultFloatValue, AZStd::any_cast<float>(value.GetValue()));
+
+        EXPECT_TRUE(tree.GetValue().SetProperty("Float", AZStd::make_any<float>(7.5f)).IsSuccess());
+        EditorComponentAPIRequests::PropertyOutcome after{ AZStd::unexpect, AZStd::string("not handled") };
+        EditorComponentAPIBus::BroadcastResult(after, &EditorComponentAPIRequests::GetComponentProperty, component, "Float");
+        ASSERT_TRUE(after.IsSuccess());
+        EXPECT_FLOAT_EQ(7.5f, AZStd::any_cast<float>(after.GetValue()));
+    }
+
     TEST_F(EditorEntitySearchComponentTests, EditorEntitySearchTests_RootEntities)
     {
         {

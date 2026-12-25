@@ -571,7 +571,7 @@ namespace AzToolsFramework
                 return EditorComponentAPIRequests::PropertyTreeOutcome{ AZStd::unexpect, PropertyTreeOutcome::ErrorType("BuildComponentPropertyTreeEditor - Component Instance is Invalid.") };
             }
 
-            return { PropertyTreeOutcome::ValueType(reinterpret_cast<void*>(component), component->GetUnderlyingComponentType()) };
+            return { PropertyTreeOutcome::ValueType(UnwrapInstanceForReflection(component), component->GetUnderlyingComponentType()) };
         }
 
         EditorComponentAPIRequests::PropertyOutcome EditorComponentAPIComponent::GetComponentProperty(const AZ::EntityComponentIdPair& componentInstance, const AZStd::string_view propertyPath)
