@@ -120,9 +120,9 @@ namespace AzFramework::Scripts
             {
                 AZ::Quaternion rotationQuat = AZ::Quaternion::CreateFromEulerAnglesDegrees(rotation);
 
-                TransformComponentConfiguration transformConfig;
+                // Sets the local and the world transform: without a parent the entity uses the world one and ignores the local one.
+                TransformComponentConfiguration transformConfig(AZ::Transform(translation, rotationQuat, scale));
                 transformConfig.m_parentId = parentId;
-                transformConfig.m_localTransform = AZ::Transform(translation, rotationQuat, scale);
                 entityTransform->SetConfiguration(transformConfig);
             }
         };

@@ -228,6 +228,37 @@ namespace UnitTest
         parentEntity.ApplyEffectiveActiveState();
     }
 
+    TEST_F(SpawnableScriptMediatorTests, SpawnAndParentAndTransform_WithoutParent_UsesTransformAsWorld)
+    {
+        using namespace AzFramework::Scripts;
+
+        auto spawnable = CreateSpawnable(1);
+        SpawnableScriptMediator mediator;
+        auto ticket = mediator.CreateSpawnTicket(spawnable);
+        SpawnableScriptNotificationsBus::MultiHandler::BusConnect(ticket.GetId());
+
+        const AZ::Vector3 translation(1.0f, 2.0f, 3.0f);
+        const AZ::Vector3 rotation(0.0f, 0.0f, 90.0f);
+        mediator.SpawnAndParentAndTransform(ticket, AZ::EntityId(), translation, rotation, 2.0f);
+        WaitForResponse(mediator);
+
+        ASSERT_EQ(m_spawnedTicketAndEntitiesPairs.size(), 1);
+        ASSERT_EQ(m_spawnedTicketAndEntitiesPairs[0].second.size(), 1);
+        const AZ::EntityId entityId = m_spawnedTicketAndEntitiesPairs[0].second[0];
+
+        const AZ::Transform expected(translation, AZ::Quaternion::CreateFromEulerAnglesDegrees(rotation), 2.0f);
+        AZ::Transform world = AZ::Transform::CreateIdentity();
+        AZ::Transform local = AZ::Transform::CreateIdentity();
+        AZ::TransformBus::EventResult(world, entityId, &AZ::TransformBus::Events::GetWorldTM);
+        AZ::TransformBus::EventResult(local, entityId, &AZ::TransformBus::Events::GetLocalTM);
+        EXPECT_TRUE(world.IsClose(expected));
+        EXPECT_TRUE(local.IsClose(expected));
+
+        mediator.Despawn(ticket);
+        WaitForResponse(mediator);
+        AZ::TickBus::ExecuteQueuedEvents();
+    }
+
     TEST_F(SpawnableScriptMediatorTests, SpawnAndParentAndTransform_Works)
     {
         using namespace AzFramework::Scripts;
