@@ -90,7 +90,7 @@ namespace AZ
         OcclusionCullingPlaneHandle OcclusionCullingPlaneFeatureProcessor::AddOcclusionCullingPlane(const AZ::Transform& transform)
         {
             AZStd::shared_ptr<OcclusionCullingPlane> occlusionCullingPlane = AZStd::make_shared<OcclusionCullingPlane>();
-            occlusionCullingPlane->Init(GetParentScene());
+            occlusionCullingPlane->Init(GetParentScene(), m_occlusionCullingPlanes.empty());
             occlusionCullingPlane->SetTransform(transform);
             m_occlusionCullingPlanes.push_back(occlusionCullingPlane);
             m_rpiListNeedsUpdate = true;

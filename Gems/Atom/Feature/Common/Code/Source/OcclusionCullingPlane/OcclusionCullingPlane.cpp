@@ -16,32 +16,41 @@ namespace AZ
 {
     namespace Render
     {
+        namespace
+        {
+            template<typename AssetDataT>
+            Data::Asset<AssetDataT> LoadVisualizationAsset(const char* path, bool compile)
+            {
+                constexpr RPI::AssetUtils::TraceLevel traceLevel = RPI::AssetUtils::TraceLevel::Assert;
+                return compile ? RPI::AssetUtils::LoadCriticalAsset<AssetDataT>(path, traceLevel)
+                               : RPI::AssetUtils::LoadAssetByProductPath<AssetDataT>(path, traceLevel);
+            }
+        } // namespace
+
         OcclusionCullingPlane::~OcclusionCullingPlane()
         {
             Data::AssetBus::MultiHandler::BusDisconnect();
             m_meshFeatureProcessor->ReleaseMesh(m_visualizationMeshHandle);
         }
 
-        void OcclusionCullingPlane::Init(RPI::Scene* scene)
+        void OcclusionCullingPlane::Init(RPI::Scene* scene, bool compileAssets)
         {
             AZ_Assert(scene, "OcclusionCullingPlane::Init called with a null Scene pointer");
 
             m_meshFeatureProcessor = scene->GetFeatureProcessor<Render::MeshFeatureProcessorInterface>();
 
             // load visualization plane model and material
-            m_visualizationModelAsset = AZ::RPI::AssetUtils::LoadCriticalAsset<AZ::RPI::ModelAsset>(
-                "Models/OcclusionCullingPlane.fbx.azmodel",
-                AZ::RPI::AssetUtils::TraceLevel::Assert);
+            m_visualizationModelAsset = LoadVisualizationAsset<RPI::ModelAsset>("Models/OcclusionCullingPlane.fbx.azmodel", compileAssets);
 
             m_visualizationMeshHandle = m_meshFeatureProcessor->AcquireMesh(MeshHandleDescriptor(m_visualizationModelAsset));
             m_meshFeatureProcessor->SetExcludeFromReflectionCubeMaps(m_visualizationMeshHandle, true);
             m_meshFeatureProcessor->SetRayTracingEnabled(m_visualizationMeshHandle, false);
             m_meshFeatureProcessor->SetTransform(m_visualizationMeshHandle, AZ::Transform::CreateIdentity());
 
-            SetVisualizationMaterial();
+            SetVisualizationMaterial(compileAssets);
         }
 
-        void OcclusionCullingPlane::SetVisualizationMaterial()
+        void OcclusionCullingPlane::SetVisualizationMaterial(bool compileAsset)
         {
             AZStd::string materialAssetPath;
             if (m_transparentVisualization)
@@ -53,8 +62,7 @@ namespace AZ
                 materialAssetPath = "Materials/OcclusionCullingPlane/OcclusionCullingPlaneVisualization.azmaterial";
             }
 
-            RPI::AssetUtils::TraceLevel traceLevel = AZ::RPI::AssetUtils::TraceLevel::Assert;
-            m_visualizationMaterialAsset = AZ::RPI::AssetUtils::LoadCriticalAsset<AZ::RPI::MaterialAsset>(materialAssetPath.c_str(), traceLevel);
+            m_visualizationMaterialAsset = LoadVisualizationAsset<RPI::MaterialAsset>(materialAssetPath.c_str(), compileAsset);
             m_visualizationMaterialAsset.QueueLoad();
             Data::AssetBus::MultiHandler::BusConnect(m_visualizationMaterialAsset.GetId());
         }
@@ -89,8 +97,8 @@ namespace AZ
         {
             if (m_showVisualization != showVisualization)
             {
+                m_showVisualization = showVisualization;
                 m_meshFeatureProcessor->SetVisible(m_visualizationMeshHandle, showVisualization);
-                SetVisualizationMaterial();
             }
         }
 

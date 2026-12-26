@@ -23,7 +23,9 @@ namespace AZ
             OcclusionCullingPlane() = default;
             ~OcclusionCullingPlane();
 
-            void Init(RPI::Scene* scene);
+            //! @param compileAssets Ask the Asset Processor to compile the visualization assets first. Each request waits for an
+            //! answer, so only the first plane of a scene should ask.
+            void Init(RPI::Scene* scene, bool compileAssets = true);
 
             void SetTransform(const AZ::Transform& transform);
             const AZ::Transform& GetTransform() const { return m_transform; }
@@ -39,7 +41,7 @@ namespace AZ
 
         private:
 
-            void SetVisualizationMaterial();
+            void SetVisualizationMaterial(bool compileAsset = true);
 
             // AZ::Data::AssetBus::Handler overrides...
             void OnAssetReady(Data::Asset<Data::AssetData> asset) override;
