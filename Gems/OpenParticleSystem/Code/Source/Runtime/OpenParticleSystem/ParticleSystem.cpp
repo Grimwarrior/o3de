@@ -405,6 +405,8 @@ namespace OpenParticle
 
                 if (item.type == SimuCore::ParticleCore::RenderType::UNDEFINED || item.drawArgs.Empty())
                 {
+                    // Nothing alive: the lights of the last particles would otherwise stay on.
+                    ClearLightEffects(emitterId);
                     continue;
                 }
                 auto pipeline = m_particleFp->Fetch(GetPipelineKey(item.type));
