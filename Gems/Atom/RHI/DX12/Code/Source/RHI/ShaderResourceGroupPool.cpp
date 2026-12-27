@@ -179,7 +179,7 @@ namespace AZ
 
             if (m_samplersDescriptorTableSize)
             {
-                if (group.m_viewsDescriptorTable.IsValid())
+                if (group.m_samplersDescriptorTable.IsValid())
                 {
                     m_descriptorContext->ReleaseDescriptorTable(group.m_samplersDescriptorTable);
                 }
