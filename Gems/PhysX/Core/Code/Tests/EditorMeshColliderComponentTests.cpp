@@ -6,7 +6,10 @@
  *
  */
 
+#include <AzCore/Component/TickBus.h>
+#include <AzCore/Interface/Interface.h>
 #include <AzCore/UnitTest/TestTypes.h>
+#include <AzToolsFramework/Prefab/Instance/InstanceUpdateExecutorInterface.h>
 #include <AzToolsFramework/ToolsComponents/EditorNonUniformScaleComponent.h>
 #include <AzToolsFramework/UnitTest/AzToolsFrameworkTestHelpers.h>
 #include <AzToolsFramework/Manipulators/BoxManipulatorRequestBus.h>
@@ -497,6 +500,167 @@ namespace PhysXEditorTests
         EXPECT_EQ(errorHandler.GetExpectedErrorCount(), 2);
 
         delete meshAssetData;
+    }
+
+    // Replaces the prefab instance update executor to control whether prefab instances are being updated.
+    class ScopedTestInstanceUpdateExecutor
+        : public AzToolsFramework::Prefab::InstanceUpdateExecutorInterface
+    {
+    public:
+        using ExecutorInterface = AZ::Interface<AzToolsFramework::Prefab::InstanceUpdateExecutorInterface>;
+
+        ScopedTestInstanceUpdateExecutor()
+            : m_previousExecutor(ExecutorInterface::Get())
+        {
+            if (m_previousExecutor)
+            {
+                ExecutorInterface::Unregister(m_previousExecutor);
+            }
+            ExecutorInterface::Register(this);
+        }
+
+        ~ScopedTestInstanceUpdateExecutor() override
+        {
+            ExecutorInterface::Unregister(this);
+            if (m_previousExecutor)
+            {
+                ExecutorInterface::Register(m_previousExecutor);
+            }
+        }
+
+        // InstanceUpdateExecutorInterface overrides ...
+        void AddInstanceToQueue(AzToolsFramework::Prefab::InstanceOptionalReference) override {}
+        void AddTemplateInstancesToQueue(
+            AzToolsFramework::Prefab::TemplateId, AzToolsFramework::Prefab::InstanceOptionalConstReference) override {}
+        bool UpdateTemplateInstancesInQueue(bool) override { return true; }
+        void FlushOnNextUpdate() override {}
+        bool IsInstanceUpdateDeferred(const AzToolsFramework::Prefab::Instance&) const override { return false; }
+        bool IsUpdatingTemplateInstancesInQueue() const override
+        {
+            ++m_queryCount;
+            return m_isUpdating;
+        }
+        void RemoveTemplateInstanceFromQueue(AzToolsFramework::Prefab::Instance*) override {}
+        void QueueRootPrefabLoadedNotificationForNextPropagation() override {}
+        void SetShouldPauseInstancePropagation(bool) override {}
+
+        bool m_isUpdating = true;
+        mutable int m_queryCount = 0; //!< Counts the attempts to update the material slots.
+
+    private:
+        AzToolsFramework::Prefab::InstanceUpdateExecutorInterface* m_previousExecutor = nullptr;
+    };
+
+    // Creates mesh colliders whose material slots update has to wait for prefab instances to finish updating.
+    class PhysXEditorMeshColliderDeferredSlotsFixture
+        : public PhysXEditorFixture
+    {
+    public:
+        void SetUp() override
+        {
+            PhysXEditorFixture::SetUp();
+
+            AZStd::unique_ptr<PhysX::Pipeline::MeshAssetData> meshAssetData(AZ::Utils::LoadObjectFromBuffer<PhysX::Pipeline::MeshAssetData>(
+                PhysXMeshTestData::SpherePrimitive.data(), PhysXMeshTestData::SpherePrimitive.size()));
+            ASSERT_TRUE(meshAssetData != nullptr);
+            meshAssetData->m_materialSlots.SetSlots(m_assetSlots);
+            m_meshAsset = meshAssetData->CreateMeshAsset();
+
+            m_executor = AZStd::make_unique<ScopedTestInstanceUpdateExecutor>();
+            m_systemTickHandlers = GetSystemTickHandlers();
+        }
+
+        void TearDown() override
+        {
+            m_systemTickHandlers = {};
+            m_executor.reset();
+            m_meshAsset.Reset();
+            PhysXEditorFixture::TearDown();
+        }
+
+        static AZStd::vector<AZ::SystemTickEvents*> GetSystemTickHandlers()
+        {
+            AZStd::vector<AZ::SystemTickEvents*> handlers;
+            AZ::SystemTickBus::EnumerateHandlers(
+                [&handlers](AZ::SystemTickEvents* handler)
+                {
+                    handlers.push_back(handler);
+                    return true;
+                });
+            return handlers;
+        }
+
+        // Same steps as ComponentApplication::TickSystem, but only for the handlers connected since the test started.
+        // The prefab system also handles this tick and would replace the entity that the test owns.
+        void TickSystem()
+        {
+            AZ::SystemTickBus::ExecuteQueuedEvents();
+            for (AZ::SystemTickEvents* handler : GetSystemTickHandlers())
+            {
+                if (AZStd::find(m_systemTickHandlers.begin(), m_systemTickHandlers.end(), handler) == m_systemTickHandlers.end())
+                {
+                    handler->OnSystemTick();
+                }
+            }
+        }
+
+        static AZStd::vector<AZStd::string> GetSlots(const AZ::Entity& entity)
+        {
+            return entity.FindComponent<PhysX::EditorMeshColliderComponent>()->GetColliderConfiguration().m_materialSlots.GetSlotsNames();
+        }
+
+        const AZStd::vector<AZStd::string> m_assetSlots = { "DeferredSlotA" };
+        AZ::Data::Asset<PhysX::Pipeline::MeshAsset> m_meshAsset;
+        AZStd::unique_ptr<ScopedTestInstanceUpdateExecutor> m_executor;
+        AZStd::vector<AZ::SystemTickEvents*> m_systemTickHandlers; //!< Handlers that were connected before the test started.
+    };
+
+    TEST_F(PhysXEditorMeshColliderDeferredSlotsFixture, PrefabInstancesUpdating_MaterialSlotsUpdatedOnceFinished)
+    {
+        EntityPtr editorEntity = CreateMeshColliderEditorEntity(m_meshAsset);
+        EXPECT_GT(m_executor->m_queryCount, 0);
+        EXPECT_NE(GetSlots(*editorEntity), m_assetSlots);
+
+        // Keeps waiting while instances are still being updated
+        TickSystem();
+        TickSystem();
+        EXPECT_NE(GetSlots(*editorEntity), m_assetSlots);
+
+        m_executor->m_isUpdating = false;
+        TickSystem();
+        EXPECT_EQ(GetSlots(*editorEntity), m_assetSlots);
+
+        // Doesn't update the slots again on later ticks
+        m_executor->m_queryCount = 0;
+        TickSystem();
+        EXPECT_EQ(m_executor->m_queryCount, 0);
+    }
+
+    TEST_F(PhysXEditorMeshColliderDeferredSlotsFixture, EntityDeactivatedBeforeNextTick_MaterialSlotsNotUpdated)
+    {
+        EntityPtr editorEntity = CreateMeshColliderEditorEntity(m_meshAsset);
+        editorEntity->Deactivate();
+
+        m_executor->m_isUpdating = false;
+        m_executor->m_queryCount = 0;
+        TickSystem();
+        EXPECT_EQ(m_executor->m_queryCount, 0);
+        EXPECT_NE(GetSlots(*editorEntity), m_assetSlots);
+
+        // The update is not lost, it happens when the entity is activated again
+        editorEntity->Activate();
+        EXPECT_EQ(GetSlots(*editorEntity), m_assetSlots);
+    }
+
+    TEST_F(PhysXEditorMeshColliderDeferredSlotsFixture, EntityDestroyedBeforeNextTick_NothingToUpdate)
+    {
+        EntityPtr editorEntity = CreateMeshColliderEditorEntity(m_meshAsset);
+        editorEntity.reset();
+
+        m_executor->m_isUpdating = false;
+        m_executor->m_queryCount = 0;
+        TickSystem();
+        EXPECT_EQ(m_executor->m_queryCount, 0);
     }
 
 } // namespace PhysXEditorTests

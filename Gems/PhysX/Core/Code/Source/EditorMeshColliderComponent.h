@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <AzCore/Component/TickBus.h>
 #include <AzCore/Component/TransformBus.h>
 #include <AzCore/Component/NonUniformScaleBus.h>
 #include <AzCore/Math/Quaternion.h>
@@ -85,6 +86,7 @@ namespace PhysX
         , protected DebugDraw::DisplayCallback
         , protected AzToolsFramework::EntitySelectionEvents::Bus::Handler
         , private AZ::Data::AssetBus::Handler
+        , private AZ::SystemTickBus::Handler
         , private PhysX::MeshColliderComponentRequestsBus::Handler
         , private AZ::TransformNotificationBus::Handler
         , private PhysX::ColliderShapeRequestBus::Handler
@@ -157,6 +159,10 @@ namespace PhysX
         // AZ::Data::AssetBus::Handler overrides ...
         void OnAssetReady(AZ::Data::Asset<AZ::Data::AssetData> asset) override;
         void OnAssetReloaded(AZ::Data::Asset<AZ::Data::AssetData> asset) override;
+
+        // AZ::SystemTickBus overrides ...
+        // Only connected while an update of the material slots is waiting for prefab instances to finish updating.
+        void OnSystemTick() override;
 
         // PhysXMeshColliderComponentRequestBus overrides ...
         AZ::Data::Asset<Pipeline::MeshAsset> GetMeshAsset() const override;

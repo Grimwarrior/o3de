@@ -6,7 +6,6 @@
  *
  */
 
-#include <AzCore/Component/TickBus.h>
 #include <AzFramework/Physics/Configuration/StaticRigidBodyConfiguration.h>
 #include <AzFramework/Physics/Utils.h>
 #include <AzFramework/Translation/TranslationDef.h>
@@ -26,6 +25,12 @@
 
 namespace PhysX
 {
+    static bool ArePrefabInstancesUpdating()
+    {
+        const auto* instanceUpdateExecutor = AZ::Interface<AzToolsFramework::Prefab::InstanceUpdateExecutorInterface>::Get();
+        return instanceUpdateExecutor && instanceUpdateExecutor->IsUpdatingTemplateInstancesInQueue();
+    }
+
     void EditorProxyPhysicsAsset::Reflect(AZ::ReflectContext* context)
     {
         if (auto* serializeContext = azrtti_cast<AZ::SerializeContext*>(context))
@@ -391,6 +396,7 @@ namespace PhysX
     {
         AzPhysics::SimulatedBodyComponentRequestsBus::Handler::BusDisconnect();
         m_colliderDebugDraw.Disconnect();
+        AZ::SystemTickBus::Handler::BusDisconnect();
         AZ::Data::AssetBus::Handler::BusDisconnect();
         m_nonUniformScaleChangedHandler.Disconnect();
         AzToolsFramework::EditorComponentSelectionRequestsBus::Handler::BusDisconnect();
@@ -566,18 +572,13 @@ namespace PhysX
         }
 
         // if we're busy spawning instances in the level, do not touch any data!
-        const auto instanceUpdateExecutorInterface = AZ::Interface<AzToolsFramework::Prefab::InstanceUpdateExecutorInterface>::Get();
-        if (instanceUpdateExecutorInterface && instanceUpdateExecutorInterface->IsUpdatingTemplateInstancesInQueue())
+        if (ArePrefabInstancesUpdating())
         {
             // InstanceUpdateExecutor is currently Updating Template Instances In Queue, it removes Entities while cleaning-up
             // in-memory DOM template, and thus marking deleted Entity as dirty breaks Undo/Redo stack.
-            // Try again on next tick:
-            auto callNextTick = [this]()
-            {
-                this->UpdateMaterialSlotsFromMeshAsset();
-            };
-
-            AZ::SystemTickBus::QueueFunction(callNextTick);
+            // Try again on next tick. This uses a bus connection instead of a queued function because this component can be
+            // deactivated or destroyed before that tick (e.g. when another level is opened), which drops the connection.
+            AZ::SystemTickBus::Handler::BusConnect();
             return;
         }
 
@@ -600,6 +601,17 @@ namespace PhysX
         undoBatch.MarkEntityDirty(GetEntityId());
 
         ValidateAssetMaterials();
+    }
+
+    void EditorMeshColliderComponent::OnSystemTick()
+    {
+        if (ArePrefabInstancesUpdating())
+        {
+            return; // Stay connected and try again on next tick.
+        }
+
+        AZ::SystemTickBus::Handler::BusDisconnect();
+        UpdateMaterialSlotsFromMeshAsset();
     }
 
     void EditorMeshColliderComponent::ValidateAssetMaterials()
